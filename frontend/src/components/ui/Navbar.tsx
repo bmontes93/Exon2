@@ -3,7 +3,7 @@
 import React, { useEffect, useState } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { Cpu, Layers, Sparkles, FolderKanban, Settings } from "lucide-react";
+import { Cpu, Layers, Sparkles, Flame, FolderKanban, Settings } from "lucide-react";
 import { BrutalBadge } from "@/components/ui/BrutalBadge";
 
 export const Navbar: React.FC = () => {
@@ -12,6 +12,7 @@ export const Navbar: React.FC = () => {
 
   const navItems = [
     { label: "Estudio Dual", href: "/", icon: Sparkles },
+    { label: "HyperSwap 256", href: "/hyperswap", icon: Flame },
     { label: "Datasets & 3D", href: "/dataset", icon: FolderKanban },
     { label: "Ajustes & GPU", href: "/settings", icon: Settings },
   ];

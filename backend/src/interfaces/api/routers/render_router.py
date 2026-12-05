@@ -123,6 +123,108 @@ async def execute_render(
     )
 
 
+@router.post("/hyperswap", response_model=RenderJobResponse)
+async def execute_hyperswap_render(
+    request: Request,
+    background_tasks: BackgroundTasks,
+    subject_id: str = Form(...),
+    identity_weight: float = Form(1.0),
+    wavelet_high_pass: float = Form(0.9),
+    codeformer_fidelity: float = Form(0.78),
+    occlusion_masking: bool = Form(True),
+    source_quadrant: Optional[str] = Form(None),
+    target_image: UploadFile = File(...),
+):
+    """Isolated endpoint for HyperSwap 256 (v3) face synthesis (leaves /render/execute untouched)."""
+    container = request.app.state.container
+    raw_bytes = await target_image.read()
+
+    try:
+        import cv2
+        nparr = np.frombuffer(raw_bytes, np.uint8)
+        target_np = cv2.imdecode(nparr, cv2.IMREAD_COLOR)
+        if target_np is None:
+            raise ValueError()
+    except Exception:
+        target_np = np.zeros((150, 150, 3), dtype=np.uint8)
+        target_np[::10, :, :] = 255
+        target_np[:, ::10, :] = 255
+
+    job_id = f"hs256_{uuid.uuid4().hex[:10]}"
+    parsed_quadrant = AngleQuadrant(source_quadrant) if source_quadrant else None
+    params = RenderParams(
+        identity_weight=identity_weight,
+        wavelet_high_pass=wavelet_high_pass,
+        codeformer_fidelity=codeformer_fidelity,
+        occlusion_masking=occlusion_masking,
+        source_quadrant=parsed_quadrant,
+    )
+
+    use_case = ExecuteFaceSynthesisUseCase(
+        storage_adapter=container.storage_adapter,
+        metadata_repo=container.metadata_repo,
+        face_detector=container.face_detector,
+        identity_extractor=container.identity_extractor,
+        neural_renderer=container.hyperswap_renderer,
+        face_parser=container.face_parser,
+        image_blender=container.image_blender,
+        face_enhancer=container.face_enhancer,
+        vram_orchestrator=container.vram_orchestrator,
+        extreme_angle_refiner=getattr(container, "extreme_angle_refiner", None),
+    )
+
+    async def _progress_callback(step: str, prog: float):
+        vram_stats = container.vram_orchestrator.get_vram_stats()
+        await container.sse_manager.publish(
+            job_id,
+            TelemetryEvent(
+                step_name=step,
+                progress=prog,
+                vram_allocated_mb=vram_stats.allocated_mb,
+                message=f"HyperSwap 256 · {step}",
+            ),
+        )
+
+    import asyncio
+    mark_job_started()
+    try:
+        job = await asyncio.to_thread(
+            lambda: asyncio.run(
+                use_case.execute(
+                    job_id=job_id,
+                    subject_id=subject_id,
+                    target_image_np=target_np,
+                    mode=RenderMode.STUDIO_PRO,
+                    params=params,
+                    progress_callback=lambda s, p: background_tasks.add_task(_progress_callback, s, p),
+                )
+            )
+        )
+    finally:
+        mark_job_finished()
+
+    return RenderJobResponse(
+        job_id=job.job_id,
+        subject_id=job.subject_id,
+        target_image_path=job.target_image_path,
+        mode=job.mode,
+        params=RenderParamsDTO(
+            identity_weight=job.params.identity_weight,
+            wavelet_high_pass=job.params.wavelet_high_pass,
+            codeformer_fidelity=job.params.codeformer_fidelity,
+            occlusion_masking=job.params.occlusion_masking,
+            source_quadrant=job.params.source_quadrant,
+        ),
+        status=job.status,
+        progress=job.progress,
+        current_step=job.current_step,
+        output_path=job.output_path,
+        error_message=job.error_message,
+        created_at=job.created_at,
+        completed_at=job.completed_at,
+    )
+
+
 @router.get("/job/{job_id}", response_model=RenderJobResponse)
 async def get_job_status(job_id: str, request: Request):
     """Queries the current status and output of a render job."""

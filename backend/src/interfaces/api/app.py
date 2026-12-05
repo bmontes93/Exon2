@@ -22,6 +22,7 @@ from src.infrastructure.storage.sqlite_metadata_repo import SQLiteMetadataRepo
 from src.infrastructure.adapters.pose_estimator_adapter import PoseEstimatorAdapter
 from src.infrastructure.adapters.insightface_adapter import InsightFaceAdapter
 from src.infrastructure.adapters.diffusers_renderer import DiffusersRendererAdapter
+from src.infrastructure.adapters.hyperswap_renderer import HyperSwapRendererAdapter
 from src.infrastructure.adapters.bisenet_parser import BiSeNetParserAdapter
 from src.infrastructure.adapters.wavelet_blender import WaveletBlenderAdapter
 from src.infrastructure.adapters.codeformer_enhancer import CodeFormerEnhancerAdapter
@@ -41,6 +42,7 @@ class ServiceContainer:
     face_detector: PoseEstimatorAdapter
     identity_extractor: InsightFaceAdapter
     neural_renderer: DiffusersRendererAdapter
+    hyperswap_renderer: HyperSwapRendererAdapter
     face_parser: BiSeNetParserAdapter
     image_blender: WaveletBlenderAdapter
     face_enhancer: CodeFormerEnhancerAdapter
@@ -69,6 +71,7 @@ def create_app(
     detector = PoseEstimatorAdapter(model_cache_dir=models_dir)
     embedder = InsightFaceAdapter(model_path=models_dir, shared_detector=detector)
     renderer = DiffusersRendererAdapter(model_cache_dir=models_dir)
+    hyperswap_renderer = HyperSwapRendererAdapter(model_cache_dir=models_dir)
     bisenet_pth = Path(models_dir) / "bisenet" / "parsing_bisenet.pth"
     parser = BiSeNetParserAdapter(model_path=str(bisenet_pth) if bisenet_pth.exists() else None)
     blender = WaveletBlenderAdapter()
@@ -83,6 +86,7 @@ def create_app(
         face_detector=detector,
         identity_extractor=embedder,
         neural_renderer=renderer,
+        hyperswap_renderer=hyperswap_renderer,
         face_parser=parser,
         image_blender=blender,
         face_enhancer=enhancer,

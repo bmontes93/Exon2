@@ -136,6 +136,35 @@ export const api = {
     return res.data;
   },
 
+  executeHyperSwap: async (
+    subjectId: string,
+    targetFile: File,
+    params: {
+      identity_weight: number;
+      wavelet_high_pass: number;
+      codeformer_fidelity: number;
+      occlusion_masking: boolean;
+      source_quadrant?: string | null;
+    }
+  ): Promise<RenderJobResult> => {
+    const formData = new FormData();
+    formData.append("subject_id", subjectId);
+    formData.append("identity_weight", params.identity_weight.toString());
+    formData.append("wavelet_high_pass", params.wavelet_high_pass.toString());
+    formData.append("codeformer_fidelity", params.codeformer_fidelity.toString());
+    formData.append("occlusion_masking", params.occlusion_masking ? "true" : "false");
+    if (params.source_quadrant) {
+      formData.append("source_quadrant", params.source_quadrant);
+    }
+    formData.append("target_image", targetFile);
+
+    const res = await apiClient.post<RenderJobResult>("/render/hyperswap", formData, {
+      headers: { "Content-Type": "multipart/form-data" },
+      timeout: 180000,
+    });
+    return res.data;
+  },
+
   getJobStatus: async (jobId: string): Promise<RenderJobResult> => {
     const res = await apiClient.get<RenderJobResult>(`/render/job/${jobId}`);
     return res.data;

@@ -1,0 +1,366 @@
+"use client";
+
+import React, { useState, useEffect, useCallback } from "react";
+import { useAppStore } from "@/stores/useAppStore";
+import { api, RenderJobResult } from "@/services/api";
+import { BrutalCard } from "@/components/ui/BrutalCard";
+import { BrutalButton } from "@/components/ui/BrutalButton";
+import { BrutalBadge } from "@/components/ui/BrutalBadge";
+import { SplitViewSlider } from "@/components/studio/SplitViewSlider";
+import { RenderParamSliders } from "@/components/studio/RenderParamSliders";
+import {
+  Flame,
+  Upload,
+  Layers,
+  Wand2,
+  AlertCircle,
+  Loader2,
+  SlidersHorizontal,
+} from "lucide-react";
+
+export default function HyperSwapPage() {
+  const { subjects, selectedSubjectId, selectSubject, fetchSubjects } = useAppStore();
+
+  const [targetFile, setTargetFile] = useState<File | null>(null);
+  const [targetPreview, setTargetPreview] = useState<string | null>(null);
+  const [isDraggingTarget, setIsDraggingTarget] = useState<boolean>(false);
+  const [isDraggingViewport, setIsDraggingViewport] = useState<boolean>(false);
+  const [showProControls, setShowProControls] = useState<boolean>(false);
+  const [isRendering, setIsRendering] = useState<boolean>(false);
+  const [currentProgress, setCurrentProgress] = useState<number>(0);
+  const [currentStep, setCurrentStep] = useState<string>("");
+  const [renderResult, setRenderResult] = useState<RenderJobResult | null>(null);
+  const [renderTimestamp, setRenderTimestamp] = useState<number>(Date.now());
+  const [error, setError] = useState<string | null>(null);
+
+  const [params, setParams] = useState({
+    identityWeight: 1.0,
+    waveletHighPass: 0.9,
+    codeformerFidelity: 0.78,
+    occlusionMasking: true,
+    sourceQuadrant: "",
+  });
+
+  useEffect(() => {
+    fetchSubjects();
+  }, [fetchSubjects]);
+
+  const selectedSubject = subjects.find((s) => s.subject_id === selectedSubjectId);
+
+  const applyTargetFile = useCallback((file: File) => {
+    if (!file.type.startsWith("image/")) {
+      setError("Formato no soportado. Arrastra o selecciona una imagen PNG, JPEG o WebP.");
+      return;
+    }
+    setTargetPreview((prev) => {
+      if (prev) URL.revokeObjectURL(prev);
+      return URL.createObjectURL(file);
+    });
+    setTargetFile(file);
+    setRenderResult(null);
+    setError(null);
+  }, []);
+
+  const handleTargetFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    if (e.target.files && e.target.files[0]) {
+      applyTargetFile(e.target.files[0]);
+    }
+  };
+
+  const handleDragOver = (e: React.DragEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+  };
+
+  const handleTargetDrop = (e: React.DragEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setIsDraggingTarget(false);
+    setIsDraggingViewport(false);
+    const file = e.dataTransfer.files?.[0];
+    if (file) {
+      applyTargetFile(file);
+    }
+  };
+
+  useEffect(() => {
+    const onPaste = (e: ClipboardEvent) => {
+      const items = e.clipboardData?.items;
+      if (!items) return;
+      for (let i = 0; i < items.length; i++) {
+        if (items[i].type.startsWith("image/")) {
+          const file = items[i].getAsFile();
+          if (file) {
+            applyTargetFile(file);
+            break;
+          }
+        }
+      }
+    };
+    window.addEventListener("paste", onPaste);
+    return () => window.removeEventListener("paste", onPaste);
+  }, [applyTargetFile]);
+
+  const handleExecuteHyperSwap = async () => {
+    if (!selectedSubjectId) {
+      setError("Por favor selecciona un sujeto del catálogo primero.");
+      return;
+    }
+    if (!targetFile) {
+      setError("Por favor sube o arrastra una imagen destino.");
+      return;
+    }
+
+    let progInterval: ReturnType<typeof setInterval> | null = null;
+    try {
+      setIsRendering(true);
+      setError(null);
+      setCurrentProgress(0.15);
+      setCurrentStep("Detectando pose 3D e interpolando identidad...");
+
+      progInterval = setInterval(() => {
+        setCurrentProgress((prev) => {
+          if (prev < 0.35) { setCurrentStep("Ejecutando HyperSwap 1C (256×256 CUDA)..."); return 0.40; }
+          if (prev < 0.65) { setCurrentStep("Evaluando ángulo extremo & GPEN-512..."); return 0.70; }
+          if (prev < 0.90) { setCurrentStep("Máscara BiSeNet & Color Wavelet..."); return 0.92; }
+          return prev;
+        });
+      }, 1000);
+
+      const result = await api.executeHyperSwap(selectedSubjectId, targetFile, {
+        identity_weight: params.identityWeight,
+        wavelet_high_pass: params.waveletHighPass,
+        codeformer_fidelity: params.codeformerFidelity,
+        occlusion_masking: params.occlusionMasking,
+        source_quadrant: params.sourceQuadrant || null,
+      });
+
+      if (progInterval) clearInterval(progInterval);
+      setRenderResult(result);
+      setRenderTimestamp(Date.now());
+      setCurrentProgress(1.0);
+      setCurrentStep("Síntesis HyperSwap 256 Finalizada");
+    } catch (err: any) {
+      if (progInterval) clearInterval(progInterval);
+      setError(err?.response?.data?.message || err?.message || "Error durante el render HyperSwap 256");
+    } finally {
+      setIsRendering(false);
+    }
+  };
+
+  return (
+    <div className="space-y-6">
+      {/* Header */}
+      <div className="border-b-4 border-black pb-4 flex flex-wrap items-center justify-between gap-4">
+        <div>
+          <h1 className="text-3xl font-mono font-black text-white uppercase flex items-center gap-3">
+            <Flame className="w-8 h-8 text-exon-cyan" />
+            Módulo HyperSwap 256 (v3)
+            <BrutalBadge variant="cyan">256×256 NATIVO</BrutalBadge>
+          </h1>
+          <p className="text-xs font-sans text-slate-400 mt-1">
+            Motor independiente de nueva generación (HyperSwap 1C 256px) con interpolación 3D continua, BiSeNet CUDA y ruteo automático InstantID en perfiles &gt;45°.
+          </p>
+        </div>
+
+        <button
+          onClick={() => setShowProControls((v) => !v)}
+          className={`px-4 py-2 border-2 border-black font-mono text-xs font-bold uppercase transition-all flex items-center gap-1.5 ${
+            showProControls
+              ? "bg-exon-cyan text-black shadow-brutal-sm"
+              : "bg-exon-panel text-slate-300 hover:text-white"
+          }`}
+        >
+          <SlidersHorizontal className="w-4 h-4" />
+          {showProControls ? "Ocultar Ajustes Finos" : "Ajustes Finos"}
+        </button>
+      </div>
+
+      {/* Main Grid */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-8">
+        {/* Left Column */}
+        <div className="lg:col-span-5 space-y-6">
+          {/* Subject Picker */}
+          <BrutalCard accent="cyan" className="space-y-3">
+            <label className="text-xs font-mono font-bold uppercase text-slate-300 block">
+              1. Sujeto Fuente (Perfil 3D Continuo)
+            </label>
+            <select
+              value={selectedSubjectId || ""}
+              onChange={(e) => selectSubject(e.target.value)}
+              className="w-full bg-exon-panel border-2 border-black p-2.5 text-sm font-mono text-white focus:outline-none focus:border-exon-cyan"
+            >
+              {subjects.length === 0 && <option value="">No hay sujetos registrados</option>}
+              {subjects.map((s) => (
+                <option key={s.subject_id} value={s.subject_id}>
+                  {s.name} ({s.available_quadrants.length} Poses 3D)
+                </option>
+              ))}
+            </select>
+          </BrutalCard>
+
+          {/* Target Image Dropzone */}
+          <BrutalCard accent="orange" className="space-y-3">
+            <label className="text-xs font-mono font-bold uppercase text-slate-300 block">
+              2. Imagen Destino (Arrastra, Clic o Ctrl+V)
+            </label>
+            <div
+              onDragEnter={(e) => {
+                handleDragOver(e);
+                setIsDraggingTarget(true);
+              }}
+              onDragOver={handleDragOver}
+              onDragLeave={(e) => {
+                if (!e.currentTarget.contains(e.relatedTarget as Node)) {
+                  setIsDraggingTarget(false);
+                }
+              }}
+              onDrop={handleTargetDrop}
+              className={`border-2 border-dashed p-4 text-center transition-all duration-150 ${
+                isDraggingTarget
+                  ? "border-exon-cyan bg-exon-cyan/15 scale-[1.01]"
+                  : "border-slate-600 hover:border-exon-cyan bg-exon-panel/40"
+              }`}
+            >
+              <input
+                type="file"
+                accept="image/png,image/jpeg,image/webp"
+                id="hyperswap-target-upload"
+                onChange={handleTargetFileChange}
+                className="hidden"
+              />
+              <label htmlFor="hyperswap-target-upload" className="cursor-pointer block space-y-1.5">
+                <Upload className={`w-6 h-6 mx-auto transition-transform duration-150 ${isDraggingTarget ? "text-white -translate-y-0.5 scale-110" : "text-exon-cyan"}`} />
+                <p className="font-mono text-xs font-bold text-white uppercase">
+                  {isDraggingTarget
+                    ? "Suelta la foto aquí"
+                    : targetFile
+                    ? `Cargada: ${targetFile.name}`
+                    : "Arrastra o Haz Clic para Subir Foto"}
+                </p>
+                <p className="text-[10px] text-slate-400">
+                  PNG, JPEG o WebP · También puedes pegar con Ctrl+V
+                </p>
+              </label>
+            </div>
+          </BrutalCard>
+
+          {showProControls && (
+            <RenderParamSliders
+              params={params}
+              onChange={setParams}
+              availableQuadrants={selectedSubject?.available_quadrants}
+            />
+          )}
+
+          {/* Action Button */}
+          <BrutalButton
+            variant="cyan"
+            size="lg"
+            className="w-full text-lg py-4"
+            disabled={isRendering || !targetFile || !selectedSubjectId}
+            onClick={handleExecuteHyperSwap}
+          >
+            {isRendering ? (
+              <>
+                <Loader2 className="w-6 h-6 animate-spin" /> Procesando HyperSwap 256...
+              </>
+            ) : (
+              <>
+                <Wand2 className="w-6 h-6" /> Ejecutar HyperSwap 256
+              </>
+            )}
+          </BrutalButton>
+
+          {isRendering && (
+            <div className="p-4 bg-exon-card border-2 border-exon-cyan space-y-2">
+              <div className="flex justify-between text-xs font-mono">
+                <span className="font-bold text-exon-cyan uppercase">{currentStep}</span>
+                <span className="font-black text-white">{Math.round(currentProgress * 100)}%</span>
+              </div>
+              <div className="w-full bg-black h-3 border border-black overflow-hidden">
+                <div
+                  className="bg-exon-cyan h-full transition-all duration-300"
+                  style={{ width: `${currentProgress * 100}%` }}
+                />
+              </div>
+            </div>
+          )}
+
+          {error && (
+            <div className="p-3 bg-red-950/80 border-2 border-red-600 text-red-200 text-xs font-mono flex items-center gap-2">
+              <AlertCircle className="w-4 h-4 shrink-0" />
+              <span>{error}</span>
+            </div>
+          )}
+        </div>
+
+        {/* Right Column: Comparator */}
+        <div className="lg:col-span-7 space-y-4">
+          <div className="flex items-center justify-between border-b-2 border-black pb-2">
+            <span className="px-4 py-2 font-mono text-xs font-bold uppercase bg-exon-cyan text-black shadow-brutal-sm">
+              Comparador HyperSwap 256
+            </span>
+            <span className="text-[11px] font-mono text-slate-400">
+              Motor aislado · Studio Dual original intacto
+            </span>
+          </div>
+
+          <div
+            className="relative"
+            onDragEnter={(e) => {
+              handleDragOver(e);
+              setIsDraggingViewport(true);
+            }}
+            onDragOver={handleDragOver}
+            onDragLeave={(e) => {
+              if (!e.currentTarget.contains(e.relatedTarget as Node)) {
+                setIsDraggingViewport(false);
+              }
+            }}
+            onDrop={handleTargetDrop}
+          >
+            {isDraggingViewport && (
+              <div className="absolute inset-0 z-30 border-4 border-dashed border-exon-cyan bg-black/80 backdrop-blur-sm flex flex-col items-center justify-center pointer-events-none">
+                <Upload className="w-12 h-12 text-exon-cyan mb-3 animate-bounce" />
+                <p className="font-mono font-black text-sm text-white uppercase">
+                  Suelta la imagen aquí para cargarla
+                </p>
+              </div>
+            )}
+
+            {targetPreview ? (
+              <SplitViewSlider
+                beforeImage={targetPreview}
+                afterImage={
+                  renderResult?.output_path
+                    ? `http://127.0.0.1:8000/api/v1/outputs/${renderResult.output_path
+                        .replace(/\\/g, "/")
+                        .split("/")
+                        .pop()}?t=${renderTimestamp}`
+                    : targetPreview
+                }
+                afterLabel={renderResult ? "HyperSwap 256 (v3)" : "Esperando Render..."}
+              />
+            ) : (
+              <label
+                htmlFor="hyperswap-target-upload"
+                className={`aspect-square max-h-[550px] border-4 border-black bg-exon-card flex flex-col items-center justify-center text-slate-500 font-mono text-xs p-6 text-center shadow-brutal-lg cursor-pointer transition-colors ${
+                  isDraggingViewport ? "border-exon-cyan bg-exon-cyan/10" : "hover:border-exon-cyan"
+                }`}
+              >
+                <Layers className="w-12 h-12 text-slate-600 mb-3" />
+                <p className="font-bold uppercase text-slate-300">
+                  Arrastra una foto aquí o haz clic
+                </p>
+                <p className="text-[11px] mt-1 text-slate-400">
+                  Compara HyperSwap 256 lado a lado sin afectar tu Studio Dual.
+                </p>
+              </label>
+            )}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
