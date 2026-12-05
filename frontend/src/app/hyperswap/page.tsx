@@ -8,6 +8,7 @@ import { BrutalButton } from "@/components/ui/BrutalButton";
 import { BrutalBadge } from "@/components/ui/BrutalBadge";
 import { SplitViewSlider } from "@/components/studio/SplitViewSlider";
 import { RenderParamSliders } from "@/components/studio/RenderParamSliders";
+import { DownloadResultBar } from "@/components/studio/DownloadResultBar";
 import {
   Flame,
   Upload,
@@ -330,18 +331,30 @@ export default function HyperSwapPage() {
             )}
 
             {targetPreview ? (
-              <SplitViewSlider
-                beforeImage={targetPreview}
-                afterImage={
-                  renderResult?.output_path
-                    ? `http://127.0.0.1:8000/api/v1/outputs/${renderResult.output_path
-                        .replace(/\\/g, "/")
-                        .split("/")
-                        .pop()}?t=${renderTimestamp}`
-                    : targetPreview
-                }
-                afterLabel={renderResult ? "HyperSwap 256 (v3)" : "Esperando Render..."}
-              />
+              <div className="space-y-3">
+                <SplitViewSlider
+                  beforeImage={targetPreview}
+                  afterImage={
+                    renderResult?.output_path
+                      ? `http://127.0.0.1:8000/api/v1/outputs/${renderResult.output_path
+                          .replace(/\\/g, "/")
+                          .split("/")
+                          .pop()}?t=${renderTimestamp}`
+                      : targetPreview
+                  }
+                  afterLabel={renderResult ? "HyperSwap 256 (v3)" : "Esperando Render..."}
+                />
+                {renderResult?.output_path && (
+                  <DownloadResultBar
+                    imageUrl={`http://127.0.0.1:8000/api/v1/outputs/${renderResult.output_path
+                      .replace(/\\/g, "/")
+                      .split("/")
+                      .pop()}?t=${renderTimestamp}`}
+                    suggestedName={`EXON_HS256_${(selectedSubject?.name || "face").replace(/\s+/g, "_")}_${renderResult.job_id}.png`}
+                    accent="cyan"
+                  />
+                )}
+              </div>
             ) : (
               <label
                 htmlFor="hyperswap-target-upload"

@@ -9,6 +9,7 @@ import { BrutalBadge } from "@/components/ui/BrutalBadge";
 import { SplitViewSlider } from "@/components/studio/SplitViewSlider";
 import { MaskDrawingCanvas } from "@/components/studio/MaskDrawingCanvas";
 import { RenderParamSliders } from "@/components/studio/RenderParamSliders";
+import { DownloadResultBar } from "@/components/studio/DownloadResultBar";
 import {
   Sparkles,
   Upload,
@@ -374,18 +375,30 @@ export default function StudioPage() {
                 </div>
               )}
               {targetPreview ? (
-                <SplitViewSlider
-                  beforeImage={targetPreview}
-                  afterImage={
-                    renderResult?.output_path
-                      ? `http://127.0.0.1:8000/api/v1/outputs/${renderResult.output_path
-                          .replace(/\\/g, "/")
-                          .split("/")
-                          .pop()}?t=${renderTimestamp}`
-                      : targetPreview
-                  }
-                  afterLabel={renderResult ? "Síntesis EXON-FACE" : "Esperando Render..."}
-                />
+                <div className="space-y-3">
+                  <SplitViewSlider
+                    beforeImage={targetPreview}
+                    afterImage={
+                      renderResult?.output_path
+                        ? `http://127.0.0.1:8000/api/v1/outputs/${renderResult.output_path
+                            .replace(/\\/g, "/")
+                            .split("/")
+                            .pop()}?t=${renderTimestamp}`
+                        : targetPreview
+                    }
+                    afterLabel={renderResult ? "Síntesis EXON-FACE" : "Esperando Render..."}
+                  />
+                  {renderResult?.output_path && (
+                    <DownloadResultBar
+                      imageUrl={`http://127.0.0.1:8000/api/v1/outputs/${renderResult.output_path
+                        .replace(/\\/g, "/")
+                        .split("/")
+                        .pop()}?t=${renderTimestamp}`}
+                      suggestedName={`EXON_${(selectedSubject?.name || "face").replace(/\s+/g, "_")}_${renderResult.job_id}.png`}
+                      accent="lime"
+                    />
+                  )}
+                </div>
               ) : (
                 <label
                   htmlFor="target-upload"
