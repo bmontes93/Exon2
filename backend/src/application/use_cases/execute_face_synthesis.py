@@ -104,18 +104,30 @@ class ExecuteFaceSynthesisUseCase:
             else:
                 identity_emb = profile.get_interpolated_embedding(target_pose)
 
-            # 5. Step 3: Neural Generative Synthesis (InSwapper Full Canvas)
+            # 5. Step 3: Neural Generative Synthesis (InSwapper / HyperSwap Full Canvas)
             _report_progress("DIFFUSION_SYNTHESIS", 0.50)
             async with self.vram.acquire_slot("DIFFUSION_SYNTHESIS", estimated_mb=5800):
-                swapped_full = self.neural_renderer.render_face_swap(
-                    target_crop=target_roi,
-                    identity_embedding=identity_emb,
-                    target_pose=target_pose,
-                    identity_weight=params.identity_weight,
-                    full_image=target_image_np,
-                    landmarks=target_crop.landmarks,
-                    bbox=target_crop.bbox,
-                )
+                try:
+                    swapped_full = self.neural_renderer.render_face_swap(
+                        target_crop=target_roi,
+                        identity_embedding=identity_emb,
+                        target_pose=target_pose,
+                        identity_weight=params.identity_weight,
+                        full_image=target_image_np,
+                        landmarks=target_crop.landmarks,
+                        bbox=target_crop.bbox,
+                        target_embedding=target_crop.embedding,
+                    )
+                except TypeError:
+                    swapped_full = self.neural_renderer.render_face_swap(
+                        target_crop=target_roi,
+                        identity_embedding=identity_emb,
+                        target_pose=target_pose,
+                        identity_weight=params.identity_weight,
+                        full_image=target_image_np,
+                        landmarks=target_crop.landmarks,
+                        bbox=target_crop.bbox,
+                    )
 
             # 6. Step 4: Canonical 5-Point Umeyama Alignment & GPEN-512 Super-Resolution
             _report_progress("FACE_RESTORATION", 0.72)
