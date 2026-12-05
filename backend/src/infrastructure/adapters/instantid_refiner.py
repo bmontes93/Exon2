@@ -138,7 +138,7 @@ class InstantIDExtremeAngleRefiner:
             if hasattr(pipe, "vae") and hasattr(pipe.vae, "enable_slicing"):
                 pipe.vae.enable_slicing()
             if torch.cuda.is_available():
-                pipe.enable_model_cpu_offload()
+                pipe.enable_sequential_cpu_offload()
             self._pipe = pipe
         except Exception as e:
             print(f"[!] Warning: Could not initialize InstantID extreme-angle refiner: {e}")
@@ -170,7 +170,7 @@ class InstantIDExtremeAngleRefiner:
             import torch
             from PIL import Image
 
-            work_size = 768
+            work_size = 512
             strength = self.compute_adaptive_strength(target_pose)
             init_rgb = cv2.cvtColor(aligned_swapped_bgr, cv2.COLOR_BGR2RGB)
             init_pil = Image.fromarray(init_rgb).resize((work_size, work_size), Image.LANCZOS)
