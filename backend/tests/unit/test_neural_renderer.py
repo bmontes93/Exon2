@@ -69,13 +69,13 @@ class TestInstantIDExtremeAngleRefiner:
     def test_automatic_extreme_angle_routing_and_strength(self, tmp_path):
         refiner = InstantIDExtremeAngleRefiner(model_cache_dir=str(tmp_path / "no_models"))
         assert refiner.should_refine(HeadPose3D(yaw=10.0, pitch=5.0, roll=0.0)) is False
-        assert refiner.should_refine(HeadPose3D(yaw=40.0, pitch=-20.0, roll=0.0)) is False
-        assert refiner.should_refine(HeadPose3D(yaw=60.0, pitch=0.0, roll=0.0)) is True
-        assert refiner.should_refine(HeadPose3D(yaw=-55.0, pitch=0.0, roll=0.0)) is True
-        assert refiner.should_refine(HeadPose3D(yaw=0.0, pitch=35.0, roll=0.0)) is True
+        assert refiner.should_refine(HeadPose3D(yaw=50.0, pitch=-20.0, roll=0.0)) is False
+        assert refiner.should_refine(HeadPose3D(yaw=70.0, pitch=0.0, roll=0.0)) is True
+        assert refiner.should_refine(HeadPose3D(yaw=-72.0, pitch=0.0, roll=0.0)) is True
+        assert refiner.should_refine(HeadPose3D(yaw=0.0, pitch=40.0, roll=0.0)) is True
 
-        s_mild = refiner.compute_adaptive_strength(HeadPose3D(yaw=50.0, pitch=0.0, roll=0.0))
-        s_extreme = refiner.compute_adaptive_strength(HeadPose3D(yaw=85.0, pitch=0.0, roll=0.0))
+        s_mild = refiner.compute_adaptive_strength(HeadPose3D(yaw=70.0, pitch=0.0, roll=0.0))
+        s_extreme = refiner.compute_adaptive_strength(HeadPose3D(yaw=88.0, pitch=0.0, roll=0.0))
         assert 0.30 <= s_mild < s_extreme <= 0.48
 
         # Graceful pass-through when diffusion models are absent

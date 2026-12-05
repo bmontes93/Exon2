@@ -45,8 +45,8 @@ class InstantIDExtremeAngleRefiner:
     def __init__(
         self,
         model_cache_dir: Optional[str] = "D:/EXON2/models",
-        yaw_threshold: float = 45.0,
-        pitch_threshold: float = 25.0,
+        yaw_threshold: float = 65.0,
+        pitch_threshold: float = 35.0,
     ):
         self.model_cache_dir = Path(model_cache_dir) if model_cache_dir else None
         self.yaw_threshold = yaw_threshold
@@ -108,17 +108,9 @@ class InstantIDExtremeAngleRefiner:
                 torch_dtype=torch.float16,
             )
 
-            # Load SDXL-Lightning 4-step UNet if present for fast 4-6 step refinement
-            lightning_unet = diff_dir / "SDXL-Lightning" / "sdxl_lightning_4step_unet.safetensors"
-            if lightning_unet.exists():
-                pipe.unet.load_state_dict(load_file(str(lightning_unet), device="cpu"))
-                pipe.scheduler = EulerDiscreteScheduler.from_config(
-                    pipe.scheduler.config, timestep_spacing="trailing"
-                )
-                self._is_lightning = True
-            else:
-                pipe.scheduler = EulerDiscreteScheduler.from_config(pipe.scheduler.config)
-                self._is_lightning = False
+            # Use clean SDXL Base 1.0 scheduler (avoids Lightning + InstantID/LoRA CFG conflict)
+            pipe.scheduler = EulerDiscreteScheduler.from_config(pipe.scheduler.config)
+            self._is_lightning = False
 
             # Auto-load & fuse trained SDXL LoRA BEFORE InstantID attaches custom IP attention processors
             sdxl_lora_dir = self.model_cache_dir / "loras" / "masiel_sdxl_lora"
@@ -170,7 +162,7 @@ class InstantIDExtremeAngleRefiner:
             import torch
             from PIL import Image
 
-            work_size = 512
+            work_size = 768
             strength = self.compute_adaptive_strength(target_pose)
             init_rgb = cv2.cvtColor(aligned_swapped_bgr, cv2.COLOR_BGR2RGB)
             init_pil = Image.fromarray(init_rgb).resize((work_size, work_size), Image.LANCZOS)
