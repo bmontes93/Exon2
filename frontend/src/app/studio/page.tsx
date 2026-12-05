@@ -429,7 +429,7 @@ export default function StudioPage() {
                           .replace(/\\/g, "/")
                           .split("/")
                           .pop()}?t=${renderTimestamp}`}
-                        suggestedName={`EXON_${(selectedSubject?.name || "face").replace(/\s+/g, "_")}_${renderResult.job_id}.png`}
+                        suggestedName={`${(targetFile?.name || renderResult.job_id).replace(/\.[^/.]+$/, "")}_EXON.png`}
                         accent="lime"
                       />
                     </>

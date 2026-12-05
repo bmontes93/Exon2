@@ -385,7 +385,7 @@ export default function HyperSwapPage() {
                         .replace(/\\/g, "/")
                         .split("/")
                         .pop()}?t=${renderTimestamp}`}
-                      suggestedName={`EXON_HS256_${(selectedSubject?.name || "face").replace(/\s+/g, "_")}_${renderResult.job_id}.png`}
+                      suggestedName={`${(targetFile?.name || renderResult.job_id).replace(/\.[^/.]+$/, "")}_EXON_HS256.png`}
                       accent="cyan"
                     />
                   </>
