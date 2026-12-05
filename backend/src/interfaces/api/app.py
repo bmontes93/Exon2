@@ -27,6 +27,8 @@ from src.infrastructure.adapters.bisenet_parser import BiSeNetParserAdapter
 from src.infrastructure.adapters.wavelet_blender import WaveletBlenderAdapter
 from src.infrastructure.adapters.codeformer_enhancer import CodeFormerEnhancerAdapter
 from src.infrastructure.adapters.instantid_refiner import InstantIDExtremeAngleRefiner
+from src.infrastructure.adapters.xseg_occluder import XSegOccluderAdapter
+from src.infrastructure.adapters.live_portrait_restorer import LivePortraitExpressionRestorer
 from src.interfaces.api.sse_manager import SSEManager
 from src.interfaces.api.routers.system_router import router as system_router
 from src.interfaces.api.routers.dataset_router import router as dataset_router
@@ -47,6 +49,8 @@ class ServiceContainer:
     image_blender: WaveletBlenderAdapter
     face_enhancer: CodeFormerEnhancerAdapter
     extreme_angle_refiner: InstantIDExtremeAngleRefiner
+    xseg_occluder: XSegOccluderAdapter
+    expression_restorer: LivePortraitExpressionRestorer
     sse_manager: SSEManager
 
 
@@ -77,6 +81,8 @@ def create_app(
     blender = WaveletBlenderAdapter()
     enhancer = CodeFormerEnhancerAdapter(model_cache_dir=models_dir)
     extreme_refiner = InstantIDExtremeAngleRefiner(model_cache_dir=models_dir)
+    xseg_occluder = XSegOccluderAdapter(model_cache_dir=models_dir)
+    expression_restorer = LivePortraitExpressionRestorer(model_cache_dir=models_dir)
     sse = SSEManager()
 
     app.state.container = ServiceContainer(
@@ -91,6 +97,8 @@ def create_app(
         image_blender=blender,
         face_enhancer=enhancer,
         extreme_angle_refiner=extreme_refiner,
+        xseg_occluder=xseg_occluder,
+        expression_restorer=expression_restorer,
         sse_manager=sse,
     )
 

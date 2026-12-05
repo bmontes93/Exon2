@@ -2,13 +2,16 @@
 
 import React, { useState, useEffect, useCallback } from "react";
 import { useAppStore } from "@/stores/useAppStore";
-import { api, RenderJobResult } from "@/services/api";
+import { api, DetectedFace, RenderJobResult } from "@/services/api";
 import { BrutalCard } from "@/components/ui/BrutalCard";
 import { BrutalButton } from "@/components/ui/BrutalButton";
 import { BrutalBadge } from "@/components/ui/BrutalBadge";
+import { BrutalSlider } from "@/components/ui/BrutalSlider";
 import { SplitViewSlider } from "@/components/studio/SplitViewSlider";
 import { RenderParamSliders } from "@/components/studio/RenderParamSliders";
 import { DownloadResultBar } from "@/components/studio/DownloadResultBar";
+import { RenderMetricsBar } from "@/components/studio/RenderMetricsBar";
+import { FacePickerBar } from "@/components/studio/FacePickerBar";
 import {
   Flame,
   Upload,
@@ -24,6 +27,9 @@ export default function HyperSwapPage() {
 
   const [targetFile, setTargetFile] = useState<File | null>(null);
   const [targetPreview, setTargetPreview] = useState<string | null>(null);
+  const [detectedFaces, setDetectedFaces] = useState<DetectedFace[]>([]);
+  const [targetFaceIndex, setTargetFaceIndex] = useState<number>(0);
+  const [expressionRestore, setExpressionRestore] = useState<number>(0.75);
   const [isDraggingTarget, setIsDraggingTarget] = useState<boolean>(false);
   const [isDraggingViewport, setIsDraggingViewport] = useState<boolean>(false);
   const [showProControls, setShowProControls] = useState<boolean>(false);
@@ -60,6 +66,9 @@ export default function HyperSwapPage() {
     setTargetFile(file);
     setRenderResult(null);
     setError(null);
+    setDetectedFaces([]);
+    setTargetFaceIndex(0);
+    api.detectTargetFaces(file).then(setDetectedFaces).catch(() => {});
   }, []);
 
   const handleTargetFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -134,6 +143,8 @@ export default function HyperSwapPage() {
         codeformer_fidelity: params.codeformerFidelity,
         occlusion_masking: params.occlusionMasking,
         source_quadrant: params.sourceQuadrant || null,
+        expression_restore_factor: expressionRestore,
+        target_face_index: targetFaceIndex,
       });
 
       if (progInterval) clearInterval(progInterval);
@@ -246,6 +257,28 @@ export default function HyperSwapPage() {
             </div>
           </BrutalCard>
 
+          {/* Multi-Face Selector (appears automatically on group photos) */}
+          <FacePickerBar
+            faces={detectedFaces}
+            selectedIndex={targetFaceIndex}
+            onSelect={setTargetFaceIndex}
+            accent="cyan"
+          />
+
+          {/* LivePortrait Expression / Mouth Gesture Slider */}
+          <BrutalCard accent="lime" className="space-y-2">
+            <BrutalSlider
+              label="Copiado de Gesto / Boca (LivePortrait)"
+              description="Reproduce el gesto exacto de labios, sonrisa y mirada del destino"
+              value={expressionRestore}
+              min={0.0}
+              max={1.0}
+              step={0.05}
+              accent="lime"
+              onChange={setExpressionRestore}
+            />
+          </BrutalCard>
+
           {showProControls && (
             <RenderParamSliders
               params={params}
@@ -345,14 +378,17 @@ export default function HyperSwapPage() {
                   afterLabel={renderResult ? "HyperSwap 256 (v3)" : "Esperando Render..."}
                 />
                 {renderResult?.output_path && (
-                  <DownloadResultBar
-                    imageUrl={`http://127.0.0.1:8000/api/v1/outputs/${renderResult.output_path
-                      .replace(/\\/g, "/")
-                      .split("/")
-                      .pop()}?t=${renderTimestamp}`}
-                    suggestedName={`EXON_HS256_${(selectedSubject?.name || "face").replace(/\s+/g, "_")}_${renderResult.job_id}.png`}
-                    accent="cyan"
-                  />
+                  <>
+                    <RenderMetricsBar metrics={renderResult.metrics} />
+                    <DownloadResultBar
+                      imageUrl={`http://127.0.0.1:8000/api/v1/outputs/${renderResult.output_path
+                        .replace(/\\/g, "/")
+                        .split("/")
+                        .pop()}?t=${renderTimestamp}`}
+                      suggestedName={`EXON_HS256_${(selectedSubject?.name || "face").replace(/\s+/g, "_")}_${renderResult.job_id}.png`}
+                      accent="cyan"
+                    />
+                  </>
                 )}
               </div>
             ) : (

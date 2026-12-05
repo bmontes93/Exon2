@@ -9,6 +9,8 @@ from src.domain.entities import RenderParams
 from src.domain.enums import AngleQuadrant, RenderMode, JobStatus
 from src.application.use_cases.execute_face_synthesis import ExecuteFaceSynthesisUseCase
 from src.interfaces.schemas.render_schemas import (
+    DetectFacesResponse,
+    DetectedFaceDTO,
     RenderJobResponse,
     RenderParamsDTO,
 )
@@ -16,6 +18,59 @@ from src.interfaces.api.sse_manager import TelemetryEvent
 from src.interfaces.api.routers.system_router import mark_job_started, mark_job_finished
 
 router = APIRouter(prefix="/render", tags=["Render"])
+
+
+@router.post("/detect-faces", response_model=DetectFacesResponse)
+async def detect_target_faces(
+    request: Request,
+    target_image: UploadFile = File(...),
+):
+    """Detects all faces in an uploaded image and returns base64 thumbnails + 3D poses for selection."""
+    import asyncio
+    import base64
+    import cv2
+
+    container = request.app.state.container
+    raw_bytes = await target_image.read()
+    nparr = np.frombuffer(raw_bytes, np.uint8)
+    img_np = cv2.imdecode(nparr, cv2.IMREAD_COLOR)
+    if img_np is None:
+        raise HTTPException(status_code=400, detail="Invalid image file")
+
+    h_img, w_img = img_np.shape[:2]
+    all_faces = await asyncio.to_thread(
+        container.face_detector.detect_all_faces, img_np, 0.50
+    )
+    all_faces.sort(
+        key=lambda f: (f.bbox[2] - f.bbox[0]) * (f.bbox[3] - f.bbox[1]),
+        reverse=True,
+    )
+
+    dtos = []
+    for idx, f in enumerate(all_faces):
+        x1, y1, x2, y2 = f.bbox
+        pad_x = int((x2 - x1) * 0.2)
+        pad_y = int((y2 - y1) * 0.2)
+        cx1, cy1 = max(0, x1 - pad_x), max(0, y1 - pad_y)
+        cx2, cy2 = min(w_img, x2 + pad_x), min(h_img, y2 + pad_y)
+        crop = img_np[cy1:cy2, cx1:cx2]
+        thumb = cv2.resize(crop, (96, 96), interpolation=cv2.INTER_AREA)
+        ok, buf = cv2.imencode(".jpg", thumb, [int(cv2.IMWRITE_JPEG_QUALITY), 82])
+        b64 = base64.b64encode(buf.tobytes()).decode("ascii") if ok else ""
+        dtos.append(
+            DetectedFaceDTO(
+                index=idx,
+                bbox=[x1, y1, x2, y2],
+                confidence=round(float(f.confidence), 3),
+                yaw=f.pose.yaw,
+                pitch=f.pose.pitch,
+                roll=f.pose.roll,
+                quadrant=f.pose.quadrant.value,
+                thumbnail_b64=f"data:image/jpeg;base64,{b64}",
+            )
+        )
+
+    return DetectFacesResponse(faces=dtos, image_width=w_img, image_height=h_img)
 
 
 @router.post("/execute", response_model=RenderJobResponse)
@@ -29,6 +84,8 @@ async def execute_render(
     codeformer_fidelity: float = Form(0.75),
     occlusion_masking: bool = Form(True),
     source_quadrant: Optional[str] = Form(None),
+    expression_restore_factor: float = Form(0.75),
+    target_face_index: int = Form(0),
     target_image: UploadFile = File(...),
 ):
     """Initiates an asynchronous face swap render job."""
@@ -55,6 +112,8 @@ async def execute_render(
         codeformer_fidelity=codeformer_fidelity,
         occlusion_masking=occlusion_masking,
         source_quadrant=parsed_quadrant,
+        expression_restore_factor=expression_restore_factor,
+        target_face_index=target_face_index,
     )
 
     use_case = ExecuteFaceSynthesisUseCase(
@@ -68,6 +127,8 @@ async def execute_render(
         face_enhancer=container.face_enhancer,
         vram_orchestrator=container.vram_orchestrator,
         extreme_angle_refiner=getattr(container, "extreme_angle_refiner", None),
+        xseg_occluder=getattr(container, "xseg_occluder", None),
+        expression_restorer=getattr(container, "expression_restorer", None),
     )
 
     async def _progress_callback(step: str, prog: float):
@@ -112,12 +173,15 @@ async def execute_render(
             codeformer_fidelity=job.params.codeformer_fidelity,
             occlusion_masking=job.params.occlusion_masking,
             source_quadrant=job.params.source_quadrant,
+            expression_restore_factor=job.params.expression_restore_factor,
+            target_face_index=job.params.target_face_index,
         ),
         status=job.status,
         progress=job.progress,
         current_step=job.current_step,
         output_path=job.output_path,
         error_message=job.error_message,
+        metrics=job.metrics,
         created_at=job.created_at,
         completed_at=job.completed_at,
     )
@@ -133,6 +197,8 @@ async def execute_hyperswap_render(
     codeformer_fidelity: float = Form(0.78),
     occlusion_masking: bool = Form(True),
     source_quadrant: Optional[str] = Form(None),
+    expression_restore_factor: float = Form(0.75),
+    target_face_index: int = Form(0),
     target_image: UploadFile = File(...),
 ):
     """Isolated endpoint for HyperSwap 256 (v3) face synthesis (leaves /render/execute untouched)."""
@@ -158,6 +224,8 @@ async def execute_hyperswap_render(
         codeformer_fidelity=codeformer_fidelity,
         occlusion_masking=occlusion_masking,
         source_quadrant=parsed_quadrant,
+        expression_restore_factor=expression_restore_factor,
+        target_face_index=target_face_index,
     )
 
     use_case = ExecuteFaceSynthesisUseCase(
@@ -171,6 +239,8 @@ async def execute_hyperswap_render(
         face_enhancer=container.face_enhancer,
         vram_orchestrator=container.vram_orchestrator,
         extreme_angle_refiner=getattr(container, "extreme_angle_refiner", None),
+        xseg_occluder=getattr(container, "xseg_occluder", None),
+        expression_restorer=getattr(container, "expression_restorer", None),
     )
 
     async def _progress_callback(step: str, prog: float):
@@ -214,12 +284,15 @@ async def execute_hyperswap_render(
             codeformer_fidelity=job.params.codeformer_fidelity,
             occlusion_masking=job.params.occlusion_masking,
             source_quadrant=job.params.source_quadrant,
+            expression_restore_factor=job.params.expression_restore_factor,
+            target_face_index=job.params.target_face_index,
         ),
         status=job.status,
         progress=job.progress,
         current_step=job.current_step,
         output_path=job.output_path,
         error_message=job.error_message,
+        metrics=job.metrics,
         created_at=job.created_at,
         completed_at=job.completed_at,
     )

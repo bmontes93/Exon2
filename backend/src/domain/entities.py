@@ -164,8 +164,10 @@ class RenderParams:
     identity_weight: float = 1.0        # Weight of identity injection: [0.0, 2.0]
     wavelet_high_pass: float = 1.0      # High-pass texture retention: [0.0, 3.0]
     codeformer_fidelity: float = 0.75   # Face restoration fidelity vs smoothness: [0.0, 1.0]
-    occlusion_masking: bool = True      # Enable BiSeNet occlusion segmentation
+    occlusion_masking: bool = True      # Enable BiSeNet + XSeg occlusion segmentation
     source_quadrant: Optional[AngleQuadrant] = None
+    expression_restore_factor: float = 0.75  # LivePortrait mouth/eye expression transfer: [0.0, 1.0]
+    target_face_index: int = 0          # Index of face to swap in group photos (0 = largest)
 
     def __post_init__(self):
         if not (0.0 <= self.identity_weight <= 2.0):
@@ -174,6 +176,10 @@ class RenderParams:
             raise DomainValidationError(f"wavelet_high_pass {self.wavelet_high_pass} out of bounds [0.0, 3.0]")
         if not (0.0 <= self.codeformer_fidelity <= 1.0):
             raise DomainValidationError(f"codeformer_fidelity {self.codeformer_fidelity} out of bounds [0.0, 1.0]")
+        if not (0.0 <= self.expression_restore_factor <= 1.0):
+            raise DomainValidationError(f"expression_restore_factor {self.expression_restore_factor} out of bounds [0.0, 1.0]")
+        if self.target_face_index < 0:
+            raise DomainValidationError("target_face_index cannot be negative")
 
 
 @dataclass
@@ -189,6 +195,7 @@ class RenderJob:
     current_step: str = "INITIALIZING"
     output_path: Optional[str] = None
     error_message: Optional[str] = None
+    metrics: Optional[Dict[str, object]] = None
     created_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
     completed_at: Optional[datetime] = None
 

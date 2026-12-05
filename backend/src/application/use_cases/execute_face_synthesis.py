@@ -41,6 +41,8 @@ class ExecuteFaceSynthesisUseCase:
         face_enhancer: IFaceEnhancer,
         vram_orchestrator: VRAMOrchestrator,
         extreme_angle_refiner=None,
+        xseg_occluder=None,
+        expression_restorer=None,
     ):
         self.storage_adapter = storage_adapter
         self.metadata_repo = metadata_repo
@@ -52,6 +54,8 @@ class ExecuteFaceSynthesisUseCase:
         self.face_enhancer = face_enhancer
         self.vram = vram_orchestrator
         self.extreme_angle_refiner = extreme_angle_refiner
+        self.xseg_occluder = xseg_occluder
+        self.expression_restorer = expression_restorer
 
     async def execute(
         self,
@@ -87,11 +91,26 @@ class ExecuteFaceSynthesisUseCase:
             if progress_callback:
                 progress_callback(step, progress)
 
+        t_start = time.time()
+        extreme_angle_refined = False
+        expression_restored = False
+        xseg_applied = False
+        faces_detected = 1
+
         try:
-            # 3. Step 1: 3D Face Detection and Pose Estimation
+            # 3. Step 1: 3D Face Detection and Pose Estimation (supports multi-face group selection)
             _report_progress("3D_DETECTION", 0.15)
             async with self.vram.acquire_slot("3D_DETECTION", estimated_mb=1200):
-                target_crop = self.face_detector.detect_primary_face(target_image_np)
+                all_faces = self.face_detector.detect_all_faces(target_image_np, min_confidence=0.50)
+                if not all_faces:
+                    raise FaceNotFoundException("No face detected in image with sufficient confidence")
+                all_faces.sort(
+                    key=lambda f: (f.bbox[2] - f.bbox[0]) * (f.bbox[3] - f.bbox[1]),
+                    reverse=True,
+                )
+                faces_detected = len(all_faces)
+                chosen_idx = min(params.target_face_index, faces_detected - 1)
+                target_crop = all_faces[chosen_idx]
 
             x1, y1, x2, y2 = target_crop.bbox
             target_roi = target_image_np[y1:y2, x1:x2].copy()
@@ -146,16 +165,34 @@ class ExecuteFaceSynthesisUseCase:
                     self.extreme_angle_refiner is not None
                     and self.extreme_angle_refiner.should_refine(target_pose)
                 ):
-                    _report_progress("EXTREME_ANGLE_3D_REFINEMENT", 0.65)
+                    _report_progress("EXTREME_ANGLE_3D_REFINEMENT", 0.62)
                     kps_homo = np.hstack([kps_arr, np.ones((kps_arr.shape[0], 1), dtype=np.float32)])
                     aligned_kps_512 = (M @ kps_homo.T).T
-                    aligned_swapped = self.extreme_angle_refiner.refine_aligned_face(
+                    refined = self.extreme_angle_refiner.refine_aligned_face(
                         aligned_swapped_bgr=aligned_swapped,
                         aligned_kps_512=aligned_kps_512,
                         identity_embedding=identity_emb,
                         target_pose=target_pose,
                         identity_weight=params.identity_weight,
                     )
+                    if refined is not aligned_swapped:
+                        aligned_swapped = refined
+                        extreme_angle_refined = True
+
+                # LivePortrait Expression Restorer: copies exact mouth & eye gestures from target
+                if (
+                    self.expression_restorer is not None
+                    and params.expression_restore_factor > 0.01
+                ):
+                    _report_progress("EXPRESSION_RESTORE", 0.68)
+                    restored_expr = self.expression_restorer.restore_expression(
+                        target_aligned_512=aligned_target,
+                        swapped_aligned_512=aligned_swapped,
+                        factor=params.expression_restore_factor,
+                    )
+                    if restored_expr is not aligned_swapped:
+                        aligned_swapped = restored_expr
+                        expression_restored = True
 
                 enhanced_aligned = self.face_enhancer.enhance_face(
                     aligned_swapped, fidelity=params.codeformer_fidelity
@@ -200,16 +237,23 @@ class ExecuteFaceSynthesisUseCase:
                     cv2.ellipse(anatomical_mask, (256, 290), (130, 170), 0, 0, 360, 1.0, -1)
                     anatomical_mask = cv2.GaussianBlur(anatomical_mask, (41, 41), 15)
 
-                # 7b. Combine with BiSeNet semantic face parsing on original aligned target
-                #     This accurately clips profiles against background & excludes hair/glasses/hat.
+                # 7b. Combine BiSeNet semantic face parsing + XSeg v3 dedicated occluder
+                #     Protects profile silhouettes, hair strands crossing the face, hands, glasses, and objects.
                 mask_512 = anatomical_mask
                 if params.occlusion_masking and self.face_parser is not None:
                     parsed_mask = self.face_parser.generate_face_mask(aligned_target, feather_radius=7)
                     if parsed_mask.shape == (512, 512) and float(np.max(parsed_mask)) > 0.2:
-                        # Intersect semantic face silhouette with anatomical bounds
                         mask_512 = np.clip(anatomical_mask * parsed_mask, 0.0, 1.0)
                         mask_512 = self.face_parser.exclude_occlusions(mask_512, aligned_target)
-                        mask_512 = cv2.GaussianBlur(mask_512, (21, 21), 7)
+
+                if params.occlusion_masking and self.xseg_occluder is not None:
+                    xseg_mask = self.xseg_occluder.predict_occlusion_mask(aligned_target)
+                    if xseg_mask is not None and xseg_mask.shape == (512, 512) and float(np.max(xseg_mask)) > 0.2:
+                        mask_512 = np.minimum(mask_512, xseg_mask)
+                        xseg_applied = True
+
+                if params.occlusion_masking:
+                    mask_512 = cv2.GaussianBlur(mask_512, (19, 19), 6)
 
                 # 7c. Wavelet frequency texture transfer + Masked CIELAB color matching
                 if self.image_blender is not None:
@@ -266,6 +310,41 @@ class ExecuteFaceSynthesisUseCase:
                         + final_composite.astype(np.float32) * (1.0 - teeth_mask_3c)
                     ).astype(np.uint8)
 
+
+            # 9. Compute real post-render telemetry metrics (identity similarity, pose, active modules)
+            similarity_score = None
+            try:
+                out_faces = self.face_detector.detect_all_faces(final_composite, min_confidence=0.45)
+                if out_faces:
+                    out_faces.sort(
+                        key=lambda f: (f.bbox[2] - f.bbox[0]) * (f.bbox[3] - f.bbox[1]),
+                        reverse=True,
+                    )
+                    o_crop = out_faces[min(params.target_face_index, len(out_faces) - 1)]
+                    if o_crop.embedding is not None:
+                        s_vec = np.asarray(identity_emb, dtype=np.float64)
+                        o_vec = np.asarray(o_crop.embedding, dtype=np.float64)
+                        denom = float(np.linalg.norm(s_vec) * np.linalg.norm(o_vec))
+                        if denom > 1e-8:
+                            similarity_score = round(float(np.clip(np.dot(s_vec, o_vec) / denom, 0.0, 1.0)), 4)
+            except Exception:
+                pass
+
+            job.metrics = {
+                "pose_3d": {
+                    "yaw": target_pose.yaw,
+                    "pitch": target_pose.pitch,
+                    "roll": target_pose.roll,
+                    "quadrant": target_pose.quadrant.value,
+                },
+                "similarity_score": similarity_score,
+                "extreme_angle_refined": extreme_angle_refined,
+                "expression_restored": expression_restored,
+                "xseg_applied": xseg_applied,
+                "faces_detected": faces_detected,
+                "target_face_index": params.target_face_index,
+                "render_time_ms": int((time.time() - t_start) * 1000),
+            }
 
             # 10. Step 8: Persist final output
             output_filename = f"render_{job_id}.png"

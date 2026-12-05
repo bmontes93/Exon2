@@ -24,6 +24,17 @@ export interface DatasetIngestResult {
   quadrants_covered: string[];
 }
 
+export interface DetectedFace {
+  index: number;
+  bbox: number[];
+  confidence: number;
+  yaw: number;
+  pitch: number;
+  roll: number;
+  quadrant: string;
+  thumbnail_b64: string;
+}
+
 export interface RenderJobResult {
   job_id: string;
   subject_id: string;
@@ -35,12 +46,24 @@ export interface RenderJobResult {
     codeformer_fidelity: number;
     occlusion_masking: boolean;
     source_quadrant: string | null;
+    expression_restore_factor?: number;
+    target_face_index?: number;
   };
   status: string;
   progress: number;
   current_step: string;
   output_path: string | null;
   error_message: string | null;
+  metrics?: {
+    pose_3d?: { yaw: number; pitch: number; roll: number; quadrant: string };
+    similarity_score?: number | null;
+    extreme_angle_refined?: boolean;
+    expression_restored?: boolean;
+    xseg_applied?: boolean;
+    faces_detected?: number;
+    target_face_index?: number;
+    render_time_ms?: number;
+  } | null;
   created_at: string;
   completed_at: string | null;
 }
@@ -105,6 +128,17 @@ export const api = {
     return res.data;
   },
 
+  detectTargetFaces: async (targetFile: File): Promise<DetectedFace[]> => {
+    const formData = new FormData();
+    formData.append("target_image", targetFile);
+    const res = await apiClient.post<{ faces: DetectedFace[] }>(
+      "/render/detect-faces",
+      formData,
+      { headers: { "Content-Type": "multipart/form-data" } }
+    );
+    return res.data.faces || [];
+  },
+
   executeRender: async (
     subjectId: string,
     targetFile: File,
@@ -115,6 +149,8 @@ export const api = {
       codeformer_fidelity: number;
       occlusion_masking: boolean;
       source_quadrant?: string | null;
+      expression_restore_factor?: number;
+      target_face_index?: number;
     }
   ): Promise<RenderJobResult> => {
     const formData = new FormData();
@@ -126,6 +162,12 @@ export const api = {
     formData.append("occlusion_masking", params.occlusion_masking ? "true" : "false");
     if (params.source_quadrant) {
       formData.append("source_quadrant", params.source_quadrant);
+    }
+    if (params.expression_restore_factor !== undefined) {
+      formData.append("expression_restore_factor", params.expression_restore_factor.toString());
+    }
+    if (params.target_face_index !== undefined) {
+      formData.append("target_face_index", params.target_face_index.toString());
     }
     formData.append("target_image", targetFile);
 
@@ -145,6 +187,8 @@ export const api = {
       codeformer_fidelity: number;
       occlusion_masking: boolean;
       source_quadrant?: string | null;
+      expression_restore_factor?: number;
+      target_face_index?: number;
     }
   ): Promise<RenderJobResult> => {
     const formData = new FormData();
@@ -155,6 +199,12 @@ export const api = {
     formData.append("occlusion_masking", params.occlusion_masking ? "true" : "false");
     if (params.source_quadrant) {
       formData.append("source_quadrant", params.source_quadrant);
+    }
+    if (params.expression_restore_factor !== undefined) {
+      formData.append("expression_restore_factor", params.expression_restore_factor.toString());
+    }
+    if (params.target_face_index !== undefined) {
+      formData.append("target_face_index", params.target_face_index.toString());
     }
     formData.append("target_image", targetFile);
 
