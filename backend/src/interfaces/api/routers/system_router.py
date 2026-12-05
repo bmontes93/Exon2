@@ -14,7 +14,16 @@ _SESSION_STATE = {
     "connected": False,
     "last_heartbeat": 0.0,
     "tab_closed_at": 0.0,
+    "active_jobs": 0,
 }
+
+
+def mark_job_started() -> None:
+    _SESSION_STATE["active_jobs"] += 1
+
+
+def mark_job_finished() -> None:
+    _SESSION_STATE["active_jobs"] = max(0, _SESSION_STATE["active_jobs"] - 1)
 
 
 @router.post("/heartbeat")
@@ -41,6 +50,7 @@ async def get_session_state():
     closed_at = _SESSION_STATE["tab_closed_at"]
     return {
         "connected": _SESSION_STATE["connected"],
+        "busy": _SESSION_STATE["active_jobs"] > 0,
         "seconds_since_heartbeat": round(now - last_hb, 2) if last_hb > 0 else None,
         "tab_closed": closed_at > 0 and closed_at >= last_hb,
         "seconds_since_close": round(now - closed_at, 2) if closed_at > 0 else None,

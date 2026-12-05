@@ -295,25 +295,32 @@ def main():
         state_url = "http://127.0.0.1:8000/api/v1/system/session-state"
         launch_time = time.time()
         saw_connection = False
+        consecutive_errors = 0
 
         while backend_proc.poll() is None and frontend_proc.poll() is None:
             time.sleep(1.5)
             try:
-                with urllib.request.urlopen(state_url, timeout=1.5) as resp:
+                with urllib.request.urlopen(state_url, timeout=5.0) as resp:
                     state = json.loads(resp.read().decode("utf-8"))
+                consecutive_errors = 0
                 if state.get("connected"):
                     saw_connection = True
+                    # Never auto-shutdown while a GPU render/ingest job is actively running
+                    if state.get("busy"):
+                        continue
                     # Fast shutdown ~3.5s after last tab closes (allows F5 refresh / page nav)
                     if state.get("tab_closed") and (state.get("seconds_since_close") or 0) >= 3.5:
                         break
-                    # Failsafe shutdown if browser crashed / stopped sending heartbeats for 10s
-                    if (state.get("seconds_since_heartbeat") or 0) >= 10.0:
+                    # Failsafe shutdown if browser crashed / stopped sending heartbeats for 15s
+                    if (state.get("seconds_since_heartbeat") or 0) >= 15.0:
                         break
                 elif time.time() - launch_time > 120.0:
                     # Browser never connected after 2 minutes -> free resources
                     break
             except Exception:
-                if saw_connection:
+                consecutive_errors += 1
+                # Only exit on repeated failures if backend actually died
+                if saw_connection and consecutive_errors >= 10 and backend_proc.poll() is not None:
                     break
     finally:
         splash.close()

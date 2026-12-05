@@ -13,6 +13,7 @@ from src.interfaces.schemas.render_schemas import (
     RenderParamsDTO,
 )
 from src.interfaces.api.sse_manager import TelemetryEvent
+from src.interfaces.api.routers.system_router import mark_job_started, mark_job_finished
 
 router = APIRouter(prefix="/render", tags=["Render"])
 
@@ -81,15 +82,24 @@ async def execute_render(
             ),
         )
 
-    # Execute directly or schedule
-    job = await use_case.execute(
-        job_id=job_id,
-        subject_id=subject_id,
-        target_image_np=target_np,
-        mode=mode,
-        params=params,
-        progress_callback=lambda s, p: background_tasks.add_task(_progress_callback, s, p),
-    )
+    # Execute off the main event loop thread so heartbeat/session-state stay responsive
+    import asyncio
+    mark_job_started()
+    try:
+        job = await asyncio.to_thread(
+            lambda: asyncio.run(
+                use_case.execute(
+                    job_id=job_id,
+                    subject_id=subject_id,
+                    target_image_np=target_np,
+                    mode=mode,
+                    params=params,
+                    progress_callback=lambda s, p: background_tasks.add_task(_progress_callback, s, p),
+                )
+            )
+        )
+    finally:
+        mark_job_finished()
 
     return RenderJobResponse(
         job_id=job.job_id,
