@@ -65,6 +65,7 @@ class ExecuteFaceSynthesisUseCase:
         mode: RenderMode = RenderMode.EXPRESS,
         params: Optional[RenderParams] = None,
         progress_callback: Optional[Callable[[str, float], None]] = None,
+        custom_exclusion_mask: Optional[np.ndarray] = None,
     ) -> RenderJob:
         """Executes the dual synthesis pipeline asynchronously."""
         if params is None:
@@ -284,6 +285,17 @@ class ExecuteFaceSynthesisUseCase:
                 )
                 warp_mask = cv2.warpAffine(mask_512, IM, (w_img, h_img))
                 warp_mask = np.clip(warp_mask, 0.0, 1.0)
+
+                # Apply user-painted protection mask from MaskDrawingCanvas (1.0 = protect original)
+                if custom_exclusion_mask is not None and custom_exclusion_mask.size > 0:
+                    excl = cv2.resize(
+                        custom_exclusion_mask.astype(np.float32),
+                        (w_img, h_img),
+                        interpolation=cv2.INTER_LINEAR,
+                    )
+                    excl = cv2.GaussianBlur(np.clip(excl, 0.0, 1.0), (15, 15), 5)
+                    warp_mask = np.clip(warp_mask * (1.0 - excl), 0.0, 1.0)
+
                 warp_mask_3c = np.dstack([warp_mask] * 3)
 
                 final_composite = (

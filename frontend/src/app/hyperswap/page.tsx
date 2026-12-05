@@ -8,6 +8,7 @@ import { BrutalButton } from "@/components/ui/BrutalButton";
 import { BrutalBadge } from "@/components/ui/BrutalBadge";
 import { BrutalSlider } from "@/components/ui/BrutalSlider";
 import { SplitViewSlider } from "@/components/studio/SplitViewSlider";
+import { MaskDrawingCanvas } from "@/components/studio/MaskDrawingCanvas";
 import { RenderParamSliders } from "@/components/studio/RenderParamSliders";
 import { DownloadResultBar } from "@/components/studio/DownloadResultBar";
 import { RenderMetricsBar } from "@/components/studio/RenderMetricsBar";
@@ -22,11 +23,27 @@ import {
   SlidersHorizontal,
 } from "lucide-react";
 
+const STEP_LABELS: Record<string, string> = {
+  DETECTING_FACE: "Detectando rostro y pose 3D...",
+  ESTIMATING_POSE: "Analizando ángulos 3D (Yaw/Pitch/Roll)...",
+  ROUTING_IDENTITY: "Interpolando identidad 3D continua...",
+  SYNTHESIZING_SWAP: "Ejecutando HyperSwap 1C (256×256 CUDA)...",
+  INSTANTID_EXTREME_ANGLE: "Refinando ángulo extremo con InstantID + LoRA...",
+  ENHANCING_FACE: "Restaurando textura HD con GPEN-512...",
+  RESTORING_EXPRESSION: "Copiando gesto de boca y mirada (LivePortrait)...",
+  PARSING_OCCLUSION: "Protegiendo pelo y objetos (BiSeNet + XSeg)...",
+  WAVELET_BLENDING: "Fusionando color CIELAB y frecuencias Wavelet...",
+  COMPLETED: "Síntesis HyperSwap 256 Finalizada",
+  FAILED: "Error en síntesis",
+};
+
 export default function HyperSwapPage() {
   const { subjects, selectedSubjectId, selectSubject, fetchSubjects } = useAppStore();
 
   const [targetFile, setTargetFile] = useState<File | null>(null);
   const [targetPreview, setTargetPreview] = useState<string | null>(null);
+  const [customMaskDataUrl, setCustomMaskDataUrl] = useState<string>("");
+  const [activeTab, setActiveTab] = useState<"split" | "mask">("split");
   const [detectedFaces, setDetectedFaces] = useState<DetectedFace[]>([]);
   const [targetFaceIndex, setTargetFaceIndex] = useState<number>(0);
   const [expressionRestore, setExpressionRestore] = useState<number>(0.75);
@@ -64,10 +81,12 @@ export default function HyperSwapPage() {
       return URL.createObjectURL(file);
     });
     setTargetFile(file);
+    setCustomMaskDataUrl("");
     setRenderResult(null);
     setError(null);
     setDetectedFaces([]);
     setTargetFaceIndex(0);
+    setActiveTab("split");
     api.detectTargetFaces(file).then(setDetectedFaces).catch(() => {});
   }, []);
 
@@ -121,21 +140,33 @@ export default function HyperSwapPage() {
       return;
     }
 
-    let progInterval: ReturnType<typeof setInterval> | null = null;
+    const clientJobId = `hs256_${Math.random().toString(16).slice(2, 12)}`;
+    let evtSource: EventSource | null = null;
     try {
       setIsRendering(true);
       setError(null);
-      setCurrentProgress(0.15);
-      setCurrentStep("Detectando pose 3D e interpolando identidad...");
+      setCurrentProgress(0.05);
+      setCurrentStep("Conectando telemetría en vivo...");
 
-      progInterval = setInterval(() => {
-        setCurrentProgress((prev) => {
-          if (prev < 0.35) { setCurrentStep("Ejecutando HyperSwap 1C (256×256 CUDA)..."); return 0.40; }
-          if (prev < 0.65) { setCurrentStep("Evaluando ángulo extremo & GPEN-512..."); return 0.70; }
-          if (prev < 0.90) { setCurrentStep("Máscara BiSeNet & Color Wavelet..."); return 0.92; }
-          return prev;
-        });
-      }, 1000);
+      evtSource = new EventSource(api.getSSEUrl(clientJobId));
+      evtSource.onmessage = (event) => {
+        try {
+          const payload = JSON.parse(event.data);
+          if (typeof payload.progress === "number") {
+            setCurrentProgress(payload.progress);
+          }
+          if (payload.step_name) {
+            setCurrentStep(STEP_LABELS[payload.step_name] || payload.message || payload.step_name);
+          }
+        } catch {
+          // ignore malformed SSE chunk
+        }
+      };
+
+      let customMaskBlob: Blob | null = null;
+      if (customMaskDataUrl) {
+        customMaskBlob = await (await fetch(customMaskDataUrl)).blob();
+      }
 
       const result = await api.executeHyperSwap(selectedSubjectId, targetFile, {
         identity_weight: params.identityWeight,
@@ -145,17 +176,19 @@ export default function HyperSwapPage() {
         source_quadrant: params.sourceQuadrant || null,
         expression_restore_factor: expressionRestore,
         target_face_index: targetFaceIndex,
+        client_job_id: clientJobId,
+        custom_mask_blob: customMaskBlob,
       });
 
-      if (progInterval) clearInterval(progInterval);
       setRenderResult(result);
       setRenderTimestamp(Date.now());
       setCurrentProgress(1.0);
       setCurrentStep("Síntesis HyperSwap 256 Finalizada");
+      setActiveTab("split");
     } catch (err: any) {
-      if (progInterval) clearInterval(progInterval);
       setError(err?.response?.data?.message || err?.message || "Error durante el render HyperSwap 256");
     } finally {
+      if (evtSource) evtSource.close();
       setIsRendering(false);
     }
   };
@@ -329,17 +362,42 @@ export default function HyperSwapPage() {
           )}
         </div>
 
-        {/* Right Column: Comparator */}
+        {/* Right Column: Comparator & Mask Painter */}
         <div className="lg:col-span-7 space-y-4">
-          <div className="flex items-center justify-between border-b-2 border-black pb-2">
-            <span className="px-4 py-2 font-mono text-xs font-bold uppercase bg-exon-cyan text-black shadow-brutal-sm">
-              Comparador HyperSwap 256
-            </span>
+          <div className="flex items-center justify-between border-b-2 border-black pb-2 flex-wrap gap-2">
+            <div className="flex items-center gap-2">
+              <button
+                onClick={() => setActiveTab("split")}
+                className={`px-4 py-2 font-mono text-xs font-bold uppercase transition-all ${
+                  activeTab === "split"
+                    ? "bg-exon-cyan text-black shadow-brutal-sm"
+                    : "bg-exon-panel text-slate-400 hover:text-white"
+                }`}
+              >
+                Comparador HyperSwap 256
+              </button>
+              {targetPreview && (
+                <button
+                  onClick={() => setActiveTab("mask")}
+                  className={`px-4 py-2 font-mono text-xs font-bold uppercase transition-all flex items-center gap-2 ${
+                    activeTab === "mask"
+                      ? "bg-exon-orange text-white shadow-brutal-sm"
+                      : "bg-exon-panel text-slate-400 hover:text-white"
+                  }`}
+                >
+                  Pintor de Máscaras
+                  {customMaskDataUrl && (
+                    <BrutalBadge variant="lime">ACTIVA</BrutalBadge>
+                  )}
+                </button>
+              )}
+            </div>
             <span className="text-[11px] font-mono text-slate-400">
               Motor aislado · Studio Dual original intacto
             </span>
           </div>
 
+          {activeTab === "split" && (
           <div
             className="relative"
             onDragEnter={(e) => {
@@ -408,6 +466,16 @@ export default function HyperSwapPage() {
               </label>
             )}
           </div>
+          )}
+
+          {activeTab === "mask" && targetPreview && (
+            <div>
+              <MaskDrawingCanvas
+                imageSrc={targetPreview}
+                onMaskChange={setCustomMaskDataUrl}
+              />
+            </div>
+          )}
         </div>
       </div>
     </div>

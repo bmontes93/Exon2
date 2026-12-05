@@ -156,6 +156,16 @@ class SQLiteMetadataRepo:
                 )
             return results
 
+    def delete_subject_profile(self, subject_id: str) -> bool:
+        """Deletes a subject profile by subject_id. Returns True if a row was removed."""
+        with self._get_connection() as conn:
+            cursor = conn.execute(
+                "DELETE FROM subjects WHERE subject_id = ?;",
+                (subject_id,),
+            )
+            conn.commit()
+            return cursor.rowcount > 0
+
     def save_render_job(self, job: RenderJob) -> None:
         """Saves a new RenderJob."""
         params_dict = {

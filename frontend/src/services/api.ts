@@ -12,6 +12,8 @@ export interface SubjectProfile {
   subject_id: string;
   name: string;
   available_quadrants: string[];
+  pose_sample_count?: number;
+  quadrant_counts?: Record<string, number>;
   created_at: string;
 }
 
@@ -106,6 +108,26 @@ export const api = {
     return res.data;
   },
 
+  deleteSubject: async (subjectId: string): Promise<void> => {
+    await apiClient.delete(`/dataset/subjects/${encodeURIComponent(subjectId)}`);
+  },
+
+  appendSubjectImages: async (
+    subjectId: string,
+    files: File[],
+    minSharpness: number = 60.0
+  ): Promise<DatasetIngestResult> => {
+    const formData = new FormData();
+    formData.append("min_sharpness", minSharpness.toString());
+    files.forEach((file) => formData.append("images", file));
+    const res = await apiClient.post<DatasetIngestResult>(
+      `/dataset/subjects/${encodeURIComponent(subjectId)}/append`,
+      formData,
+      { headers: { "Content-Type": "multipart/form-data" }, timeout: 180000 }
+    );
+    return res.data;
+  },
+
   ingestDataset: async (
     subjectId: string,
     name: string,
@@ -151,6 +173,8 @@ export const api = {
       source_quadrant?: string | null;
       expression_restore_factor?: number;
       target_face_index?: number;
+      client_job_id?: string;
+      custom_mask_blob?: Blob | null;
     }
   ): Promise<RenderJobResult> => {
     const formData = new FormData();
@@ -168,6 +192,12 @@ export const api = {
     }
     if (params.target_face_index !== undefined) {
       formData.append("target_face_index", params.target_face_index.toString());
+    }
+    if (params.client_job_id) {
+      formData.append("client_job_id", params.client_job_id);
+    }
+    if (params.custom_mask_blob) {
+      formData.append("custom_mask_image", params.custom_mask_blob, "custom_mask.png");
     }
     formData.append("target_image", targetFile);
 
@@ -189,6 +219,8 @@ export const api = {
       source_quadrant?: string | null;
       expression_restore_factor?: number;
       target_face_index?: number;
+      client_job_id?: string;
+      custom_mask_blob?: Blob | null;
     }
   ): Promise<RenderJobResult> => {
     const formData = new FormData();
@@ -205,6 +237,12 @@ export const api = {
     }
     if (params.target_face_index !== undefined) {
       formData.append("target_face_index", params.target_face_index.toString());
+    }
+    if (params.client_job_id) {
+      formData.append("client_job_id", params.client_job_id);
+    }
+    if (params.custom_mask_blob) {
+      formData.append("custom_mask_image", params.custom_mask_blob, "custom_mask.png");
     }
     formData.append("target_image", targetFile);
 

@@ -73,6 +73,27 @@ async def detect_target_faces(
     return DetectFacesResponse(faces=dtos, image_width=w_img, image_height=h_img)
 
 
+def _decode_custom_mask(raw_bytes: bytes) -> Optional[np.ndarray]:
+    """Decodes an RGBA PNG drawn by MaskDrawingCanvas into a [0, 1] float32 exclusion mask."""
+    if not raw_bytes:
+        return None
+    try:
+        import cv2
+
+        nparr = np.frombuffer(raw_bytes, np.uint8)
+        img = cv2.imdecode(nparr, cv2.IMREAD_UNCHANGED)
+        if img is None:
+            return None
+        if img.ndim == 3 and img.shape[2] == 4:
+            # Alpha channel marks painted strokes (transparent = 0, painted = >0)
+            mask = (img[:, :, 3].astype(np.float32) / 255.0)
+            return np.clip(mask * 1.6, 0.0, 1.0)
+        gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY) if img.ndim == 3 else img
+        return np.clip(gray.astype(np.float32) / 255.0, 0.0, 1.0)
+    except Exception:
+        return None
+
+
 @router.post("/execute", response_model=RenderJobResponse)
 async def execute_render(
     request: Request,
@@ -86,11 +107,16 @@ async def execute_render(
     source_quadrant: Optional[str] = Form(None),
     expression_restore_factor: float = Form(0.75),
     target_face_index: int = Form(0),
+    client_job_id: Optional[str] = Form(None),
+    custom_mask_image: Optional[UploadFile] = File(None),
     target_image: UploadFile = File(...),
 ):
-    """Initiates an asynchronous face swap render job."""
+    """Initiates an asynchronous face swap render job with live SSE progress."""
+    import asyncio
+
     container = request.app.state.container
     raw_bytes = await target_image.read()
+    custom_mask_np = _decode_custom_mask(await custom_mask_image.read()) if custom_mask_image else None
 
     try:
         import cv2
@@ -103,7 +129,7 @@ async def execute_render(
         target_np[::10, :, :] = 255
         target_np[:, ::10, :] = 255
 
-    job_id = f"job_{uuid.uuid4().hex[:10]}"
+    job_id = client_job_id or f"job_{uuid.uuid4().hex[:10]}"
 
     parsed_quadrant = AngleQuadrant(source_quadrant) if source_quadrant else None
     params = RenderParams(
@@ -131,6 +157,8 @@ async def execute_render(
         expression_restorer=getattr(container, "expression_restorer", None),
     )
 
+    main_loop = asyncio.get_running_loop()
+
     async def _progress_callback(step: str, prog: float):
         vram_stats = container.vram_orchestrator.get_vram_stats()
         await container.sse_manager.publish(
@@ -143,8 +171,12 @@ async def execute_render(
             ),
         )
 
-    # Execute off the main event loop thread so heartbeat/session-state stay responsive
-    import asyncio
+    def _emit_progress(step: str, prog: float):
+        try:
+            asyncio.run_coroutine_threadsafe(_progress_callback(step, prog), main_loop)
+        except Exception:
+            pass
+
     mark_job_started()
     try:
         job = await asyncio.to_thread(
@@ -155,7 +187,8 @@ async def execute_render(
                     target_image_np=target_np,
                     mode=mode,
                     params=params,
-                    progress_callback=lambda s, p: background_tasks.add_task(_progress_callback, s, p),
+                    progress_callback=_emit_progress,
+                    custom_exclusion_mask=custom_mask_np,
                 )
             )
         )
@@ -199,11 +232,16 @@ async def execute_hyperswap_render(
     source_quadrant: Optional[str] = Form(None),
     expression_restore_factor: float = Form(0.75),
     target_face_index: int = Form(0),
+    client_job_id: Optional[str] = Form(None),
+    custom_mask_image: Optional[UploadFile] = File(None),
     target_image: UploadFile = File(...),
 ):
-    """Isolated endpoint for HyperSwap 256 (v3) face synthesis (leaves /render/execute untouched)."""
+    """Isolated endpoint for HyperSwap 256 (v3) face synthesis with live SSE progress."""
+    import asyncio
+
     container = request.app.state.container
     raw_bytes = await target_image.read()
+    custom_mask_np = _decode_custom_mask(await custom_mask_image.read()) if custom_mask_image else None
 
     try:
         import cv2
@@ -216,7 +254,7 @@ async def execute_hyperswap_render(
         target_np[::10, :, :] = 255
         target_np[:, ::10, :] = 255
 
-    job_id = f"hs256_{uuid.uuid4().hex[:10]}"
+    job_id = client_job_id or f"hs256_{uuid.uuid4().hex[:10]}"
     parsed_quadrant = AngleQuadrant(source_quadrant) if source_quadrant else None
     params = RenderParams(
         identity_weight=identity_weight,
@@ -243,6 +281,8 @@ async def execute_hyperswap_render(
         expression_restorer=getattr(container, "expression_restorer", None),
     )
 
+    main_loop = asyncio.get_running_loop()
+
     async def _progress_callback(step: str, prog: float):
         vram_stats = container.vram_orchestrator.get_vram_stats()
         await container.sse_manager.publish(
@@ -255,7 +295,12 @@ async def execute_hyperswap_render(
             ),
         )
 
-    import asyncio
+    def _emit_progress(step: str, prog: float):
+        try:
+            asyncio.run_coroutine_threadsafe(_progress_callback(step, prog), main_loop)
+        except Exception:
+            pass
+
     mark_job_started()
     try:
         job = await asyncio.to_thread(
@@ -266,7 +311,8 @@ async def execute_hyperswap_render(
                     target_image_np=target_np,
                     mode=RenderMode.STUDIO_PRO,
                     params=params,
-                    progress_callback=lambda s, p: background_tasks.add_task(_progress_callback, s, p),
+                    progress_callback=_emit_progress,
+                    custom_exclusion_mask=custom_mask_np,
                 )
             )
         )

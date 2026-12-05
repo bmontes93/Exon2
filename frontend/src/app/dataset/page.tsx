@@ -1,12 +1,13 @@
 "use client";
 
-import React, { useEffect } from "react";
+import React, { useEffect, useState } from "react";
 import { useAppStore } from "@/stores/useAppStore";
+import { api } from "@/services/api";
 import { IngestDropzone } from "@/components/dataset/IngestDropzone";
 import { SubjectCard } from "@/components/dataset/SubjectCard";
 import { AngleGridVisualizer } from "@/components/dataset/AngleGridVisualizer";
 import { BrutalCard } from "@/components/ui/BrutalCard";
-import { FolderKanban, Users, AlertCircle } from "lucide-react";
+import { FolderKanban, Users, AlertCircle, CheckCircle2 } from "lucide-react";
 
 export default function DatasetPage() {
   const {
@@ -18,9 +19,45 @@ export default function DatasetPage() {
     error,
   } = useAppStore();
 
+  const [busySubjectId, setBusySubjectId] = useState<string | null>(null);
+  const [actionMsg, setActionMsg] = useState<string | null>(null);
+  const [actionErr, setActionErr] = useState<string | null>(null);
+
   useEffect(() => {
     fetchSubjects();
   }, [fetchSubjects]);
+
+  const handleDeleteSubject = async (subjectId: string) => {
+    if (!window.confirm(`¿Eliminar el perfil '${subjectId}' del catálogo?`)) return;
+    try {
+      setBusySubjectId(subjectId);
+      setActionErr(null);
+      await api.deleteSubject(subjectId);
+      setActionMsg(`Perfil '${subjectId}' eliminado.`);
+      await fetchSubjects();
+    } catch (err: any) {
+      setActionErr(err?.response?.data?.detail || err?.message || "No se pudo eliminar el perfil");
+    } finally {
+      setBusySubjectId(null);
+    }
+  };
+
+  const handleAppendPhotos = async (subjectId: string, files: File[]) => {
+    try {
+      setBusySubjectId(subjectId);
+      setActionErr(null);
+      setActionMsg(null);
+      const res = await api.appendSubjectImages(subjectId, files);
+      setActionMsg(
+        `Añadidas ${res.valid_faces_count} fotos válidas a '${res.name}' (${res.discarded_count} descartadas).`
+      );
+      await fetchSubjects();
+    } catch (err: any) {
+      setActionErr(err?.response?.data?.detail || err?.message || "Error al añadir fotos");
+    } finally {
+      setBusySubjectId(null);
+    }
+  };
 
   const selectedSubject = subjects.find(
     (s) => s.subject_id === selectedSubjectId
@@ -73,10 +110,17 @@ export default function DatasetPage() {
               </p>
             )}
 
-            {error && (
+            {actionMsg && (
+              <div className="p-3 bg-emerald-950/80 border-2 border-exon-lime text-exon-lime text-xs font-mono flex items-center gap-2">
+                <CheckCircle2 className="w-4 h-4 shrink-0" />
+                <span>{actionMsg}</span>
+              </div>
+            )}
+
+            {(error || actionErr) && (
               <div className="p-3 bg-red-950/80 border-2 border-red-600 text-red-200 text-xs font-mono flex items-center gap-2">
                 <AlertCircle className="w-4 h-4 shrink-0" />
-                <span>{error}</span>
+                <span>{actionErr || error}</span>
               </div>
             )}
 
@@ -86,13 +130,16 @@ export default function DatasetPage() {
               </div>
             )}
 
-            <div className="space-y-3 max-h-96 overflow-y-auto pr-1">
+            <div className="space-y-3 max-h-[460px] overflow-y-auto pr-1">
               {subjects.map((subj) => (
                 <SubjectCard
                   key={subj.subject_id}
                   subject={subj}
                   isSelected={subj.subject_id === selectedSubjectId}
                   onSelect={() => selectSubject(subj.subject_id)}
+                  onDelete={handleDeleteSubject}
+                  onAppendPhotos={handleAppendPhotos}
+                  isBusy={busySubjectId === subj.subject_id}
                 />
               ))}
             </div>

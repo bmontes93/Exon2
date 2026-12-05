@@ -24,12 +24,27 @@ import {
   Zap,
 } from "lucide-react";
 
+const STEP_LABELS: Record<string, string> = {
+  DETECTING_FACE: "Detectando rostro y pose 3D...",
+  ESTIMATING_POSE: "Analizando ángulos 3D (Yaw/Pitch/Roll)...",
+  ROUTING_IDENTITY: "Interpolando identidad 3D continua...",
+  SYNTHESIZING_SWAP: "Sintetizando rostro en GPU CUDA...",
+  INSTANTID_EXTREME_ANGLE: "Refinando ángulo extremo con InstantID + LoRA...",
+  ENHANCING_FACE: "Restaurando textura HD con GPEN-512...",
+  RESTORING_EXPRESSION: "Copiando gesto de boca y mirada (LivePortrait)...",
+  PARSING_OCCLUSION: "Protegiendo pelo y objetos (BiSeNet + XSeg)...",
+  WAVELET_BLENDING: "Fusionando color CIELAB y frecuencias Wavelet...",
+  COMPLETED: "Síntesis Finalizada",
+  FAILED: "Error en síntesis",
+};
+
 export default function StudioPage() {
   const { subjects, selectedSubjectId, selectSubject, fetchSubjects } = useAppStore();
 
   const [mode, setMode] = useState<"EXPRESS" | "STUDIO_PRO">("EXPRESS");
   const [targetFile, setTargetFile] = useState<File | null>(null);
   const [targetPreview, setTargetPreview] = useState<string | null>(null);
+  const [customMaskDataUrl, setCustomMaskDataUrl] = useState<string>("");
   const [detectedFaces, setDetectedFaces] = useState<DetectedFace[]>([]);
   const [targetFaceIndex, setTargetFaceIndex] = useState<number>(0);
   const [expressionRestore, setExpressionRestore] = useState<number>(0.75);
@@ -66,10 +81,12 @@ export default function StudioPage() {
       return URL.createObjectURL(file);
     });
     setTargetFile(file);
+    setCustomMaskDataUrl("");
     setRenderResult(null);
     setError(null);
     setDetectedFaces([]);
     setTargetFaceIndex(0);
+    setActiveTab("split");
     api.detectTargetFaces(file).then(setDetectedFaces).catch(() => {});
   }, []);
 
@@ -126,22 +143,33 @@ export default function StudioPage() {
       return;
     }
 
-    let progInterval: any = null;
+    const clientJobId = `job_${Math.random().toString(16).slice(2, 12)}`;
+    let evtSource: EventSource | null = null;
     try {
       setIsRendering(true);
       setError(null);
-      setCurrentProgress(0.15);
-      setCurrentStep("Detectando estructura 3D...");
+      setCurrentProgress(0.05);
+      setCurrentStep("Conectando telemetría en vivo...");
 
-      progInterval = setInterval(() => {
-        setCurrentProgress((prev) => {
-          if (prev < 0.3) { setCurrentStep("Detectando estructura 3D..."); return 0.35; }
-          if (prev < 0.6) { setCurrentStep("Alineando landmarks con InSwapper..."); return 0.65; }
-          if (prev < 0.8) { setCurrentStep(`Inyectando identidad de ${selectedSubject?.name || "sujeto"}...`); return 0.82; }
-          if (prev < 0.95) { setCurrentStep("Restauración GPEN & Wavelet..."); return 0.95; }
-          return prev;
-        });
-      }, 1200);
+      evtSource = new EventSource(api.getSSEUrl(clientJobId));
+      evtSource.onmessage = (event) => {
+        try {
+          const payload = JSON.parse(event.data);
+          if (typeof payload.progress === "number") {
+            setCurrentProgress(payload.progress);
+          }
+          if (payload.step_name) {
+            setCurrentStep(STEP_LABELS[payload.step_name] || payload.message || payload.step_name);
+          }
+        } catch {
+          // ignore malformed SSE chunk
+        }
+      };
+
+      let customMaskBlob: Blob | null = null;
+      if (customMaskDataUrl) {
+        customMaskBlob = await (await fetch(customMaskDataUrl)).blob();
+      }
 
       const result = await api.executeRender(
         selectedSubjectId,
@@ -155,19 +183,20 @@ export default function StudioPage() {
           source_quadrant: params.sourceQuadrant || null,
           expression_restore_factor: expressionRestore,
           target_face_index: targetFaceIndex,
+          client_job_id: clientJobId,
+          custom_mask_blob: customMaskBlob,
         }
       );
 
-      clearInterval(progInterval);
       setRenderResult(result);
       setRenderTimestamp(Date.now());
       setCurrentProgress(1.0);
       setCurrentStep("Síntesis Finalizada");
       setActiveTab("split");
     } catch (err: any) {
-      if (progInterval) clearInterval(progInterval);
       setError(err?.response?.data?.message || err?.message || "Error durante el render");
     } finally {
+      if (evtSource) evtSource.close();
       setIsRendering(false);
     }
   };
@@ -369,16 +398,19 @@ export default function StudioPage() {
             >
               Comparador Split-Screen
             </button>
-            {mode === "STUDIO_PRO" && targetPreview && (
+            {targetPreview && (
               <button
                 onClick={() => setActiveTab("mask")}
-                className={`px-4 py-2 font-mono text-xs font-bold uppercase transition-all ${
+                className={`px-4 py-2 font-mono text-xs font-bold uppercase transition-all flex items-center gap-2 ${
                   activeTab === "mask"
                     ? "bg-exon-cyan text-black shadow-brutal-sm"
                     : "bg-exon-panel text-slate-400 hover:text-white"
                 }`}
               >
                 Pintor de Máscaras
+                {customMaskDataUrl && (
+                  <BrutalBadge variant="lime">ACTIVA</BrutalBadge>
+                )}
               </button>
             )}
           </div>
@@ -456,7 +488,10 @@ export default function StudioPage() {
 
           {activeTab === "mask" && targetPreview && (
             <div>
-              <MaskDrawingCanvas imageSrc={targetPreview} />
+              <MaskDrawingCanvas
+                imageSrc={targetPreview}
+                onMaskChange={setCustomMaskDataUrl}
+              />
             </div>
           )}
         </div>

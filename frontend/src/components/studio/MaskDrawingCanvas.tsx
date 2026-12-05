@@ -18,16 +18,28 @@ export const MaskDrawingCanvas: React.FC<MaskDrawingCanvasProps> = ({
   const [brushSize, setBrushSize] = useState(25);
   const [isEraser, setIsEraser] = useState(false);
   const [showMask, setShowMask] = useState(true);
+  const [canvasDims, setCanvasDims] = useState({ w: 512, h: 512 });
 
-  // Initialize canvas
+  // Clear mask when image changes
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
-
     ctx.clearRect(0, 0, canvas.width, canvas.height);
+    if (onMaskChange) onMaskChange("");
   }, [imageSrc]);
+
+  const handleImageLoad = (e: React.SyntheticEvent<HTMLImageElement>) => {
+    const img = e.currentTarget;
+    if (img.naturalWidth > 0 && img.naturalHeight > 0) {
+      const scale = Math.min(1, 768 / Math.max(img.naturalWidth, img.naturalHeight));
+      setCanvasDims({
+        w: Math.max(64, Math.round(img.naturalWidth * scale)),
+        h: Math.max(64, Math.round(img.naturalHeight * scale)),
+      });
+    }
+  };
 
   const startDrawing = (e: React.MouseEvent<HTMLCanvasElement>) => {
     setIsDrawing(true);
@@ -129,25 +141,32 @@ export const MaskDrawingCanvas: React.FC<MaskDrawingCanvasProps> = ({
         </div>
       </div>
 
-      {/* Canvas over image layer */}
-      <div className="relative w-full aspect-square max-h-[480px] bg-black border-4 border-black shadow-brutal overflow-hidden">
-        <img
-          src={imageSrc}
-          alt="Target base"
-          className="absolute inset-0 w-full h-full object-contain pointer-events-none"
-        />
-        <canvas
-          ref={canvasRef}
-          width={512}
-          height={512}
-          onMouseDown={startDrawing}
-          onMouseUp={stopDrawing}
-          onMouseMove={draw}
-          onMouseLeave={stopDrawing}
-          className={`absolute inset-0 w-full h-full object-contain cursor-crosshair ${
-            !showMask ? "opacity-0" : "opacity-100"
-          }`}
-        />
+      <p className="text-[11px] font-mono text-slate-400">
+        Pinta en naranja sobre cualquier zona que quieras <span className="text-exon-orange font-bold">PROTEGER</span> de la foto original (mechones, lentes, tatuajes, accesorios).
+      </p>
+
+      {/* Canvas aligned 1:1 over image layer */}
+      <div className="w-full bg-black border-4 border-black shadow-brutal flex items-center justify-center overflow-hidden">
+        <div className="relative inline-block max-h-[520px]">
+          <img
+            src={imageSrc}
+            alt="Target base"
+            onLoad={handleImageLoad}
+            className="block max-h-[520px] w-auto h-auto pointer-events-none select-none"
+          />
+          <canvas
+            ref={canvasRef}
+            width={canvasDims.w}
+            height={canvasDims.h}
+            onMouseDown={startDrawing}
+            onMouseUp={stopDrawing}
+            onMouseMove={draw}
+            onMouseLeave={stopDrawing}
+            className={`absolute inset-0 w-full h-full cursor-crosshair ${
+              !showMask ? "opacity-0" : "opacity-100"
+            }`}
+          />
+        </div>
       </div>
     </div>
   );

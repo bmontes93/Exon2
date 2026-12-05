@@ -21,4 +21,6 @@ class SubjectProfileResponse(BaseModel):
     subject_id: str
     name: str
     available_quadrants: List[AngleQuadrant]
+    pose_sample_count: int = 0
+    quadrant_counts: Dict[str, int] = Field(default_factory=dict)
     created_at: datetime
