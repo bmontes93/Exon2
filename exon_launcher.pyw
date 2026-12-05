@@ -284,30 +284,37 @@ def main():
         wait_for_port("127.0.0.1", 8000, timeout_s=45.0)
         wait_for_port("127.0.0.1", 3000, timeout_s=45.0)
 
-        # 5. Open dedicated App Window so closing it terminates the whole stack
-        browser_exe = find_chromium_browser()
+        # 5. Open EXON-FACE Studio in the system default browser and monitor tab heartbeat
         url = "http://localhost:3000/studio"
         splash.close()
+        os.startfile(url)
 
-        if browser_exe:
-            browser_proc = subprocess.Popen(
-                [
-                    browser_exe,
-                    f"--app={url}",
-                    f"--user-data-dir={PROFILE_DIR}",
-                    "--window-size=1440,920",
-                    "--no-first-run",
-                    "--no-default-browser-check",
-                ],
-                creationflags=CREATE_NO_WINDOW,
-            )
-            # Block until the user closes the EXON-FACE window
-            browser_proc.wait()
-        else:
-            # Fallback if no Chromium browser is installed
-            os.startfile(url)
-            while backend_proc.poll() is None and frontend_proc.poll() is None:
-                time.sleep(1.0)
+        import json
+        import urllib.request
+
+        state_url = "http://127.0.0.1:8000/api/v1/system/session-state"
+        launch_time = time.time()
+        saw_connection = False
+
+        while backend_proc.poll() is None and frontend_proc.poll() is None:
+            time.sleep(1.5)
+            try:
+                with urllib.request.urlopen(state_url, timeout=1.5) as resp:
+                    state = json.loads(resp.read().decode("utf-8"))
+                if state.get("connected"):
+                    saw_connection = True
+                    # Fast shutdown ~3.5s after last tab closes (allows F5 refresh / page nav)
+                    if state.get("tab_closed") and (state.get("seconds_since_close") or 0) >= 3.5:
+                        break
+                    # Failsafe shutdown if browser crashed / stopped sending heartbeats for 10s
+                    if (state.get("seconds_since_heartbeat") or 0) >= 10.0:
+                        break
+                elif time.time() - launch_time > 120.0:
+                    # Browser never connected after 2 minutes -> free resources
+                    break
+            except Exception:
+                if saw_connection:
+                    break
     finally:
         splash.close()
         kill_tree(backend_proc)

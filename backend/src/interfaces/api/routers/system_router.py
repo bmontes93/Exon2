@@ -1,4 +1,5 @@
-"""System status and storage paths configuration router."""
+"""System status, session heartbeat, and storage paths configuration router."""
+import time
 from fastapi import APIRouter, Depends, Request
 from src.interfaces.schemas.system_schemas import (
     SystemStatusResponse,
@@ -8,6 +9,42 @@ from src.interfaces.schemas.system_schemas import (
 )
 
 router = APIRouter(prefix="/system", tags=["System"])
+
+_SESSION_STATE = {
+    "connected": False,
+    "last_heartbeat": 0.0,
+    "tab_closed_at": 0.0,
+}
+
+
+@router.post("/heartbeat")
+async def session_heartbeat():
+    """Called periodically by any open EXON-FACE browser tab."""
+    _SESSION_STATE["connected"] = True
+    _SESSION_STATE["last_heartbeat"] = time.time()
+    _SESSION_STATE["tab_closed_at"] = 0.0
+    return {"ok": True}
+
+
+@router.post("/tab-closed")
+async def session_tab_closed():
+    """Called via navigator.sendBeacon when an EXON-FACE tab is closed or navigated away."""
+    _SESSION_STATE["tab_closed_at"] = time.time()
+    return {"ok": True}
+
+
+@router.get("/session-state")
+async def get_session_state():
+    """Polled by exon_launcher.pyw to auto-shutdown backend/frontend when all tabs close."""
+    now = time.time()
+    last_hb = _SESSION_STATE["last_heartbeat"]
+    closed_at = _SESSION_STATE["tab_closed_at"]
+    return {
+        "connected": _SESSION_STATE["connected"],
+        "seconds_since_heartbeat": round(now - last_hb, 2) if last_hb > 0 else None,
+        "tab_closed": closed_at > 0 and closed_at >= last_hb,
+        "seconds_since_close": round(now - closed_at, 2) if closed_at > 0 else None,
+    }
 
 
 @router.get("/status", response_model=SystemStatusResponse)

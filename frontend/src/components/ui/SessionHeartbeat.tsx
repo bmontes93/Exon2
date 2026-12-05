@@ -1,0 +1,43 @@
+"use client";
+
+import { useEffect } from "react";
+
+const API_BASE = "http://127.0.0.1:8000/api/v1/system";
+
+/**
+ * Keeps the silent background launcher informed while at least one EXON-FACE tab is open.
+ * When the last tab is closed, sends a beacon so the launcher kills backend + frontend
+ * and releases GPU VRAM automatically.
+ */
+export function SessionHeartbeat() {
+  useEffect(() => {
+    const ping = () => {
+      fetch(`${API_BASE}/heartbeat`, { method: "POST", keepalive: true }).catch(() => {});
+    };
+
+    const notifyClose = () => {
+      try {
+        if (navigator.sendBeacon) {
+          navigator.sendBeacon(`${API_BASE}/tab-closed`);
+        } else {
+          fetch(`${API_BASE}/tab-closed`, { method: "POST", keepalive: true }).catch(() => {});
+        }
+      } catch {
+        // Ignore network errors during unload
+      }
+    };
+
+    ping();
+    const timer = window.setInterval(ping, 2500);
+    window.addEventListener("pagehide", notifyClose);
+    window.addEventListener("beforeunload", notifyClose);
+
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener("pagehide", notifyClose);
+      window.removeEventListener("beforeunload", notifyClose);
+    };
+  }, []);
+
+  return null;
+}
