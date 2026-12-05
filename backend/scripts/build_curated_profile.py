@@ -10,25 +10,15 @@ if str(backend_dir) not in sys.path:
     sys.path.insert(0, str(backend_dir))
 
 from src.domain.enums import AngleQuadrant
-from src.domain.entities import IdentityProfile
+from src.domain.entities import HeadPose3D, IdentityProfile, PoseEmbeddingSample
 from src.infrastructure.storage.sqlite_metadata_repo import SQLiteMetadataRepo
 from insightface.app import FaceAnalysis
 
 def classify_quadrant(yaw: float, pitch: float) -> AngleQuadrant:
-    if pitch > 15.0:
-        return AngleQuadrant.PITCH_UP
-    elif pitch < -15.0:
-        return AngleQuadrant.PITCH_DOWN
-    elif yaw < -45.0:
-        return AngleQuadrant.PROFILE_LEFT
-    elif yaw > 45.0:
-        return AngleQuadrant.PROFILE_RIGHT
-    elif -45.0 <= yaw < -15.0:
-        return AngleQuadrant.THREE_QUARTER_LEFT
-    elif 15.0 < yaw <= 45.0:
-        return AngleQuadrant.THREE_QUARTER_RIGHT
-    else:
-        return AngleQuadrant.FRONTAL
+    """Uses the canonical HeadPose3D quadrant classification (single source of truth)."""
+    yaw_c = float(np.clip(yaw, -89.9, 89.9))
+    pitch_c = float(np.clip(pitch, -89.9, 89.9))
+    return HeadPose3D(yaw=yaw_c, pitch=pitch_c, roll=0.0).quadrant
 
 def main():
     print("=" * 80)
@@ -49,6 +39,7 @@ def main():
 
     quadrant_embeddings = {q: [] for q in AngleQuadrant}
     quadrant_weights = {q: [] for q in AngleQuadrant}
+    pose_samples = []
 
     processed_count = 0
     for img_p in all_image_paths:
@@ -64,8 +55,9 @@ def main():
         if face.det_score < 0.70:
             continue
 
-        pitch = float(face.pose[0]) if hasattr(face, "pose") else 0.0
-        yaw = float(face.pose[1]) if hasattr(face, "pose") else 0.0
+        pitch = float(np.clip(face.pose[0], -89.9, 89.9)) if hasattr(face, "pose") else 0.0
+        yaw = float(np.clip(face.pose[1], -89.9, 89.9)) if hasattr(face, "pose") else 0.0
+        roll = float(np.clip(face.pose[2], -89.9, 89.9)) if hasattr(face, "pose") else 0.0
 
         quadrant = classify_quadrant(yaw, pitch)
         emb = face.normed_embedding
@@ -73,11 +65,40 @@ def main():
         # Weight by detection score and face size
         bx1, by1, bx2, by2 = face.bbox.astype(int)
         area = max(1, (bx2 - bx1) * (by2 - by1))
-        weight = float(face.det_score) * np.sqrt(area)
+        weight = float(face.det_score) * float(np.sqrt(area))
 
         quadrant_embeddings[quadrant].append(emb)
         quadrant_weights[quadrant].append(weight)
+        pose_samples.append(
+            PoseEmbeddingSample(
+                yaw=round(yaw, 2),
+                pitch=round(pitch, 2),
+                roll=round(roll, 2),
+                embedding=emb.tolist(),
+                weight=round(weight, 3),
+            )
+        )
         processed_count += 1
+
+        # Horizontal flip augmentation for non-frontal faces (mirrors left <-> right angles)
+        if abs(yaw) >= 12.0:
+            flipped = np.ascontiguousarray(img[:, ::-1, :])
+            f_faces = app.get(flipped)
+            if f_faces and f_faces[0].det_score >= 0.70:
+                f_emb = f_faces[0].normed_embedding
+                m_yaw = round(-yaw, 2)
+                m_quad = classify_quadrant(m_yaw, pitch)
+                quadrant_embeddings[m_quad].append(f_emb)
+                quadrant_weights[m_quad].append(weight * 0.85)
+                pose_samples.append(
+                    PoseEmbeddingSample(
+                        yaw=m_yaw,
+                        pitch=round(pitch, 2),
+                        roll=round(-roll, 2),
+                        embedding=f_emb.tolist(),
+                        weight=round(weight * 0.85, 3),
+                    )
+                )
 
     print(f"\n[*] Caras analizadas y aceptadas: {processed_count}")
     final_quadrant_map = {}
@@ -113,6 +134,7 @@ def main():
         subject_id="julio",
         name="Masiel",
         embeddings_by_quadrant=final_quadrant_map,
+        pose_samples=pose_samples,
         created_at=datetime.utcnow(),
     )
     repo.save_subject_profile(profile)

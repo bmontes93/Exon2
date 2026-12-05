@@ -5,7 +5,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Dict, List, Optional, Union
 
-from src.domain.entities import IdentityProfile, RenderJob, RenderParams
+from src.domain.entities import IdentityProfile, PoseEmbeddingSample, RenderJob, RenderParams
 from src.domain.enums import AngleQuadrant, JobStatus, RenderMode
 
 
@@ -31,10 +31,15 @@ class SQLiteMetadataRepo:
                     subject_id TEXT PRIMARY KEY,
                     name TEXT NOT NULL,
                     embeddings_json TEXT NOT NULL,
+                    pose_samples_json TEXT DEFAULT '[]',
                     created_at TEXT NOT NULL
                 );
                 """
             )
+            # Safe migration for existing databases lacking pose_samples_json
+            cols = [row[1] for row in conn.execute("PRAGMA table_info(subjects);").fetchall()]
+            if "pose_samples_json" not in cols:
+                conn.execute("ALTER TABLE subjects ADD COLUMN pose_samples_json TEXT DEFAULT '[]';")
             conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS render_jobs (
@@ -57,31 +62,59 @@ class SQLiteMetadataRepo:
 
     def save_subject_profile(self, profile: IdentityProfile) -> None:
         """Inserts or replaces an IdentityProfile record."""
-        # Serialize embeddings dictionary
         emb_serialized = {
             quadrant.value: vector
             for quadrant, vector in profile.embeddings_by_quadrant.items()
         }
+        samples_serialized = [
+            {
+                "yaw": s.yaw,
+                "pitch": s.pitch,
+                "roll": s.roll,
+                "embedding": s.embedding,
+                "weight": s.weight,
+            }
+            for s in profile.pose_samples
+        ]
         with self._get_connection() as conn:
             conn.execute(
                 """
-                INSERT OR REPLACE INTO subjects (subject_id, name, embeddings_json, created_at)
-                VALUES (?, ?, ?, ?);
+                INSERT OR REPLACE INTO subjects (subject_id, name, embeddings_json, pose_samples_json, created_at)
+                VALUES (?, ?, ?, ?, ?);
                 """,
                 (
                     profile.subject_id,
                     profile.name,
                     json.dumps(emb_serialized),
+                    json.dumps(samples_serialized),
                     profile.created_at.isoformat(),
                 ),
             )
             conn.commit()
 
+    def _deserialize_pose_samples(self, raw_json: Optional[str]) -> List[PoseEmbeddingSample]:
+        if not raw_json:
+            return []
+        try:
+            items = json.loads(raw_json)
+            return [
+                PoseEmbeddingSample(
+                    yaw=float(item["yaw"]),
+                    pitch=float(item["pitch"]),
+                    roll=float(item.get("roll", 0.0)),
+                    embedding=item["embedding"],
+                    weight=float(item.get("weight", 1.0)),
+                )
+                for item in items
+            ]
+        except Exception:
+            return []
+
     def get_subject_profile(self, subject_id: str) -> Optional[IdentityProfile]:
         """Fetches an IdentityProfile by subject_id."""
         with self._get_connection() as conn:
             cursor = conn.execute(
-                "SELECT subject_id, name, embeddings_json, created_at FROM subjects WHERE subject_id = ?;",
+                "SELECT subject_id, name, embeddings_json, pose_samples_json, created_at FROM subjects WHERE subject_id = ?;",
                 (subject_id,),
             )
             row = cursor.fetchone()
@@ -96,6 +129,7 @@ class SQLiteMetadataRepo:
                 subject_id=row["subject_id"],
                 name=row["name"],
                 embeddings_by_quadrant=embeddings_by_quadrant,
+                pose_samples=self._deserialize_pose_samples(row["pose_samples_json"]),
                 created_at=datetime.fromisoformat(row["created_at"]),
             )
 
@@ -103,7 +137,7 @@ class SQLiteMetadataRepo:
         """Lists all registered IdentityProfiles."""
         with self._get_connection() as conn:
             cursor = conn.execute(
-                "SELECT subject_id, name, embeddings_json, created_at FROM subjects ORDER BY created_at DESC;"
+                "SELECT subject_id, name, embeddings_json, pose_samples_json, created_at FROM subjects ORDER BY created_at DESC;"
             )
             results = []
             for row in cursor.fetchall():
@@ -116,6 +150,7 @@ class SQLiteMetadataRepo:
                         subject_id=row["subject_id"],
                         name=row["name"],
                         embeddings_by_quadrant=embeddings_by_quadrant,
+                        pose_samples=self._deserialize_pose_samples(row["pose_samples_json"]),
                         created_at=datetime.fromisoformat(row["created_at"]),
                     )
                 )

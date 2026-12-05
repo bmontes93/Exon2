@@ -40,6 +40,7 @@ class ExecuteFaceSynthesisUseCase:
         image_blender: IImageBlender,
         face_enhancer: IFaceEnhancer,
         vram_orchestrator: VRAMOrchestrator,
+        extreme_angle_refiner=None,
     ):
         self.storage_adapter = storage_adapter
         self.metadata_repo = metadata_repo
@@ -50,6 +51,7 @@ class ExecuteFaceSynthesisUseCase:
         self.image_blender = image_blender
         self.face_enhancer = face_enhancer
         self.vram = vram_orchestrator
+        self.extreme_angle_refiner = extreme_angle_refiner
 
     async def execute(
         self,
@@ -95,10 +97,12 @@ class ExecuteFaceSynthesisUseCase:
             target_roi = target_image_np[y1:y2, x1:x2].copy()
             target_pose = target_crop.pose
 
-            # 4. Step 2: Multi-Angle Identity Vector Matching
+            # 4. Step 2: Continuous 3D Multi-Angle Identity Vector Matching
             _report_progress("IDENTITY_MATCHING", 0.30)
-            chosen_quadrant = params.source_quadrant or target_pose.quadrant
-            identity_emb = profile.get_closest_embedding(chosen_quadrant)
+            if params.source_quadrant is not None:
+                identity_emb = profile.get_closest_embedding(params.source_quadrant)
+            else:
+                identity_emb = profile.get_interpolated_embedding(target_pose)
 
             # 5. Step 3: Neural Generative Synthesis (InSwapper Full Canvas)
             _report_progress("DIFFUSION_SYNTHESIS", 0.50)
@@ -114,34 +118,49 @@ class ExecuteFaceSynthesisUseCase:
                 )
 
             # 6. Step 4: Canonical 5-Point Umeyama Alignment & GPEN-512 Super-Resolution
-            _report_progress("FACE_RESTORATION", 0.75)
+            _report_progress("FACE_RESTORATION", 0.72)
             async with self.vram.acquire_slot("FACE_RESTORATION", estimated_mb=2100):
                 import cv2
+                import math
                 from insightface.utils import face_align
 
-                aligned_face, M = face_align.norm_crop2(
-                    swapped_full, np.array(target_crop.landmarks, dtype=np.float32), 512
-                )
-                gpen_aligned = self.face_enhancer.enhance_face(
-                    aligned_face, fidelity=params.codeformer_fidelity
-                )
-                # Blend 70% GPEN with 30% swapped for ultra natural smoothness without plastic look
-                enhanced_aligned = (
-                    gpen_aligned.astype(np.float32) * 0.70 + aligned_face.astype(np.float32) * 0.30
-                ).astype(np.uint8)
+                kps_arr = np.array(target_crop.landmarks, dtype=np.float32)
+                aligned_swapped, M = face_align.norm_crop2(swapped_full, kps_arr, 512)
+                aligned_target, _ = face_align.norm_crop2(target_image_np, kps_arr, 512)
 
-            # 7. Step 5: Inverse Affine Canonical Warp & Seamless Composite
-            _report_progress("OCCLUSION_MASKING", 0.90)
+                # Automatic Extreme-Angle Router: when |yaw| > 45 deg or |pitch| > 25 deg,
+                # refine 3D profile geometry with InstantID + SDXL-Lightning before GPEN.
+                if (
+                    self.extreme_angle_refiner is not None
+                    and self.extreme_angle_refiner.should_refine(target_pose)
+                ):
+                    _report_progress("EXTREME_ANGLE_3D_REFINEMENT", 0.65)
+                    kps_homo = np.hstack([kps_arr, np.ones((kps_arr.shape[0], 1), dtype=np.float32)])
+                    aligned_kps_512 = (M @ kps_homo.T).T
+                    aligned_swapped = self.extreme_angle_refiner.refine_aligned_face(
+                        aligned_swapped_bgr=aligned_swapped,
+                        aligned_kps_512=aligned_kps_512,
+                        identity_embedding=identity_emb,
+                        target_pose=target_pose,
+                        identity_weight=params.identity_weight,
+                    )
+
+                enhanced_aligned = self.face_enhancer.enhance_face(
+                    aligned_swapped, fidelity=params.codeformer_fidelity
+                )
+
+            # 7. Step 5: BiSeNet Semantic Masking, Wavelet Color/Texture Transfer & Inverse Warp
+            _report_progress("OCCLUSION_MASKING", 0.88)
             async with self.vram.acquire_slot("OCCLUSION_MASKING", estimated_mb=1000):
                 h_img, w_img = target_image_np.shape[:2]
                 IM = cv2.invertAffineTransform(M)
-                restored_full = cv2.warpAffine(
-                    enhanced_aligned, IM, (w_img, h_img), borderMode=cv2.BORDER_REPLICATE
-                )
 
-                # Anatomical Face Mask (Prevents square bounding box artifacts in background)
+                # 7a. Build angle-aware anatomical mask in canonical 512x512 space
                 if target_crop.landmark_2d_106 is not None:
-                    lmk_homo = np.hstack([np.array(target_crop.landmark_2d_106, dtype=np.float32), np.ones((106, 1), dtype=np.float32)])
+                    lmk_homo = np.hstack([
+                        np.array(target_crop.landmark_2d_106, dtype=np.float32),
+                        np.ones((106, 1), dtype=np.float32),
+                    ])
                     lmk_512 = (M @ lmk_homo.T).T
 
                     jaw_512 = lmk_512[0:33]
@@ -149,27 +168,71 @@ class ExecuteFaceSynthesisUseCase:
                     brow_r_512 = lmk_512[97:106]
                     all_brows_512 = np.vstack([brow_l_512, brow_r_512])
 
+                    # Proportional forehead offset (adapts to pitch & shrinks smoothly in profiles)
+                    face_h_512 = float(np.max(jaw_512[:, 1]) - np.min(all_brows_512[:, 1]))
+                    yaw_factor = max(0.35, math.cos(math.radians(abs(target_pose.yaw))))
+                    forehead_offset = float(np.clip(face_h_512 * 0.24 * yaw_factor, 22.0, 68.0))
+
                     forehead_512 = all_brows_512.copy()
-                    forehead_512[:, 1] -= 70.0  # Offset up into forehead/hairline
+                    forehead_512[:, 1] -= forehead_offset
 
                     face_pts_512 = np.vstack([jaw_512, all_brows_512, forehead_512])
                     hull_512 = cv2.convexHull(face_pts_512.astype(np.int32))
 
-                    mask_512 = np.zeros((512, 512), dtype=np.float32)
-                    cv2.fillConvexPoly(mask_512, hull_512, 1.0)
-                    mask_512 = cv2.erode(mask_512, np.ones((11, 11), np.uint8))
-                    mask_512 = cv2.GaussianBlur(mask_512, (35, 35), 12)
+                    anatomical_mask = np.zeros((512, 512), dtype=np.float32)
+                    cv2.fillConvexPoly(anatomical_mask, hull_512, 1.0)
+                    anatomical_mask = cv2.erode(anatomical_mask, np.ones((7, 7), np.uint8))
+                    anatomical_mask = cv2.GaussianBlur(anatomical_mask, (27, 27), 9)
                 else:
-                    mask_512 = np.zeros((512, 512), dtype=np.float32)
-                    cv2.ellipse(mask_512, (256, 290), (130, 170), 0, 0, 360, 1.0, -1)
-                    mask_512 = cv2.GaussianBlur(mask_512, (41, 41), 15)
+                    anatomical_mask = np.zeros((512, 512), dtype=np.float32)
+                    cv2.ellipse(anatomical_mask, (256, 290), (130, 170), 0, 0, 360, 1.0, -1)
+                    anatomical_mask = cv2.GaussianBlur(anatomical_mask, (41, 41), 15)
 
+                # 7b. Combine with BiSeNet semantic face parsing on original aligned target
+                #     This accurately clips profiles against background & excludes hair/glasses/hat.
+                mask_512 = anatomical_mask
+                if params.occlusion_masking and self.face_parser is not None:
+                    parsed_mask = self.face_parser.generate_face_mask(aligned_target, feather_radius=7)
+                    if parsed_mask.shape == (512, 512) and float(np.max(parsed_mask)) > 0.2:
+                        # Intersect semantic face silhouette with anatomical bounds
+                        mask_512 = np.clip(anatomical_mask * parsed_mask, 0.0, 1.0)
+                        mask_512 = self.face_parser.exclude_occlusions(mask_512, aligned_target)
+                        mask_512 = cv2.GaussianBlur(mask_512, (21, 21), 7)
+
+                # 7c. Wavelet frequency texture transfer + Masked CIELAB color matching
+                if self.image_blender is not None:
+                    try:
+                        # In STUDIO_PRO or EXPRESS, color-match strictly inside mask and preserve micro-texture
+                        high_pass = float(np.clip(params.wavelet_high_pass * 0.35, 0.0, 1.0))
+                        blended_aligned = self.image_blender.blend_frequencies(
+                            synthesized_rgb=enhanced_aligned,
+                            original_target_rgb=aligned_target,
+                            mask=mask_512,
+                            high_pass_gain=high_pass,
+                            is_bgr=True,
+                        )
+                    except TypeError:
+                        blended_aligned = self.image_blender.blend_frequencies(
+                            synthesized_rgb=enhanced_aligned,
+                            original_target_rgb=aligned_target,
+                            mask=mask_512,
+                            high_pass_gain=params.wavelet_high_pass,
+                        )
+                else:
+                    blended_aligned = enhanced_aligned
+
+                # 7d. Inverse affine warp & composite directly onto ORIGINAL target_image_np
+                #     (eliminates InSwapper square-box border bleed and preserves occlusions/profile edges)
+                restored_full = cv2.warpAffine(
+                    blended_aligned, IM, (w_img, h_img), borderMode=cv2.BORDER_REPLICATE
+                )
                 warp_mask = cv2.warpAffine(mask_512, IM, (w_img, h_img))
+                warp_mask = np.clip(warp_mask, 0.0, 1.0)
                 warp_mask_3c = np.dstack([warp_mask] * 3)
 
                 final_composite = (
                     restored_full.astype(np.float32) * warp_mask_3c
-                    + swapped_full.astype(np.float32) * (1.0 - warp_mask_3c)
+                    + target_image_np.astype(np.float32) * (1.0 - warp_mask_3c)
                 ).astype(np.uint8)
 
             # 8. Step 6: High-Fidelity Inner Teeth Preservation (Only if mouth is open)

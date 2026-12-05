@@ -5,6 +5,7 @@ import numpy as np
 from src.domain.entities import HeadPose3D
 from src.domain.exceptions import DomainValidationError
 from src.infrastructure.adapters.diffusers_renderer import DiffusersRendererAdapter
+from src.infrastructure.adapters.instantid_refiner import InstantIDExtremeAngleRefiner
 
 
 class TestDiffusersRendererAdapter:
@@ -62,3 +63,22 @@ class TestDiffusersRendererAdapter:
         diff_0 = np.mean(np.abs(out_w0.astype(np.float32) - target_crop.astype(np.float32)))
         diff_1 = np.mean(np.abs(out_w1.astype(np.float32) - target_crop.astype(np.float32)))
         assert diff_0 <= diff_1
+
+
+class TestInstantIDExtremeAngleRefiner:
+    def test_automatic_extreme_angle_routing_and_strength(self, tmp_path):
+        refiner = InstantIDExtremeAngleRefiner(model_cache_dir=str(tmp_path / "no_models"))
+        assert refiner.should_refine(HeadPose3D(yaw=10.0, pitch=5.0, roll=0.0)) is False
+        assert refiner.should_refine(HeadPose3D(yaw=40.0, pitch=-20.0, roll=0.0)) is False
+        assert refiner.should_refine(HeadPose3D(yaw=60.0, pitch=0.0, roll=0.0)) is True
+        assert refiner.should_refine(HeadPose3D(yaw=-55.0, pitch=0.0, roll=0.0)) is True
+        assert refiner.should_refine(HeadPose3D(yaw=0.0, pitch=35.0, roll=0.0)) is True
+
+        s_mild = refiner.compute_adaptive_strength(HeadPose3D(yaw=50.0, pitch=0.0, roll=0.0))
+        s_extreme = refiner.compute_adaptive_strength(HeadPose3D(yaw=85.0, pitch=0.0, roll=0.0))
+        assert 0.30 <= s_mild < s_extreme <= 0.48
+
+        # Graceful pass-through when diffusion models are absent
+        crop = np.zeros((512, 512, 3), dtype=np.uint8)
+        out = refiner.refine_aligned_face(crop, np.zeros((5, 2)), [0.1] * 512, HeadPose3D(70.0, 0.0, 0.0))
+        assert np.array_equal(out, crop)

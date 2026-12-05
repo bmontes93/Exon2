@@ -66,6 +66,7 @@ async def execute_render(
         image_blender=container.image_blender,
         face_enhancer=container.face_enhancer,
         vram_orchestrator=container.vram_orchestrator,
+        extreme_angle_refiner=getattr(container, "extreme_angle_refiner", None),
     )
 
     async def _progress_callback(step: str, prog: float):

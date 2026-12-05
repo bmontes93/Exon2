@@ -11,15 +11,29 @@ class InsightFaceAdapter(IIdentityExtractor):
     Extracts 512-dimensional facial identity vectors using ArcFace (InsightFace architecture).
     """
 
-    def __init__(self, model_path: Optional[str] = "D:/EXON2/models"):
+    def __init__(
+        self,
+        model_path: Optional[str] = "D:/EXON2/models",
+        shared_detector=None,
+    ):
         self.model_path = model_path
+        self._shared_detector = shared_detector
         self._analyser = None
 
     def _get_analyser(self):
+        if self._shared_detector is not None and hasattr(self._shared_detector, "get_shared_analyser"):
+            shared = self._shared_detector.get_shared_analyser()
+            if shared is not None:
+                return shared
         if self._analyser is None:
             try:
                 from insightface.app import FaceAnalysis
-                app = FaceAnalysis(name="buffalo_l", root="D:/EXON2/models", providers=["CUDAExecutionProvider", "CPUExecutionProvider"])
+                root_dir = str(self.model_path) if self.model_path else "D:/EXON2/models"
+                app = FaceAnalysis(
+                    name="buffalo_l",
+                    root=root_dir,
+                    providers=["CUDAExecutionProvider", "CPUExecutionProvider"],
+                )
                 app.prepare(ctx_id=0, det_size=(640, 640))
                 self._analyser = app
             except Exception as e:

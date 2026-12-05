@@ -35,6 +35,10 @@ class DiffusersRendererAdapter(INeuralRenderer):
             swapper_path = Path("D:/EXON2/models/swappers/inswapper_128.onnx")
             if swapper_path.exists():
                 try:
+                    try:
+                        import torch  # Ensure CUDA/cuDNN DLLs are loaded for ONNX Runtime GPU
+                    except ImportError:
+                        pass
                     import insightface
                     from insightface.model_zoo import get_model
                     self._swapper = get_model(str(swapper_path), providers=["CUDAExecutionProvider", "CPUExecutionProvider"])

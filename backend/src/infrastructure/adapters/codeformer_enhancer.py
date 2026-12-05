@@ -21,6 +21,10 @@ class CodeFormerEnhancerAdapter(IFaceEnhancer):
             gpen_path = self.model_cache_dir / "codeformer" / "GPEN-BFR-512.onnx"
             if gpen_path.exists():
                 try:
+                    try:
+                        import torch  # Ensure CUDA/cuDNN DLLs are loaded for ONNX Runtime GPU
+                    except ImportError:
+                        pass
                     import onnxruntime as ort
                     providers = ["CUDAExecutionProvider", "CPUExecutionProvider"]
                     self._gpen_session = ort.InferenceSession(str(gpen_path), providers=providers)
@@ -49,27 +53,30 @@ class CodeFormerEnhancerAdapter(IFaceEnhancer):
             try:
                 import cv2
                 orig_h, orig_w = face_crop.shape[:2]
-                resized = cv2.resize(face_crop, (512, 512))
+                resized = cv2.resize(face_crop, (512, 512), interpolation=cv2.INTER_LANCZOS4)
 
-                # Normalize to [-1, 1] for GPEN
-                blob = (resized.astype(np.float32) / 127.5) - 1.0
+                # Convert BGR (OpenCV) -> RGB and normalize to [-1, 1] for GPEN-BFR-512
+                rgb = cv2.cvtColor(resized, cv2.COLOR_BGR2RGB)
+                blob = (rgb.astype(np.float32) / 127.5) - 1.0
                 blob = np.transpose(blob, (2, 0, 1))
                 blob = np.expand_dims(blob, axis=0)
 
                 inputs = {session.get_inputs()[0].name: blob}
                 out = session.run(None, inputs)[0]
 
-                # Out format: [1, 3, 512, 512] float in [-1, 1]
+                # Out format: [1, 3, 512, 512] RGB float in [-1, 1] -> convert back to BGR
                 out_img = np.squeeze(out, axis=0)
                 out_img = np.transpose(out_img, (1, 2, 0))
-                out_img = np.clip((out_img + 1.0) * 127.5, 0, 255).astype(np.uint8)
+                out_rgb = np.clip((out_img + 1.0) * 127.5, 0, 255).astype(np.uint8)
+                out_bgr = cv2.cvtColor(out_rgb, cv2.COLOR_RGB2BGR)
 
-                enhanced = cv2.resize(out_img, (orig_w, orig_h))
+                enhanced = cv2.resize(out_bgr, (orig_w, orig_h), interpolation=cv2.INTER_LANCZOS4)
 
-                # Blend based on fidelity weight
+                # Higher fidelity preserves more original detail; lower fidelity applies stronger GPEN restoration
+                gpen_weight = float(np.clip(0.90 - 0.55 * eff_fidelity, 0.25, 0.95))
                 result = cv2.addWeighted(
-                    enhanced, eff_fidelity,
-                    face_crop, (1.0 - eff_fidelity),
+                    enhanced, gpen_weight,
+                    face_crop, (1.0 - gpen_weight),
                     0,
                 )
                 return result

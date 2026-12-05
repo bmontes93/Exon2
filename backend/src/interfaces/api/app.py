@@ -1,4 +1,8 @@
 """FastAPI Application Factory with DevSecOps Exception Handlers and Dependency Injection."""
+try:
+    import torch  # Preload CUDA 12 / cuDNN 9 DLLs for ONNX Runtime CUDAExecutionProvider on Windows
+except ImportError:
+    pass
 from typing import Optional
 from dataclasses import dataclass
 from fastapi import FastAPI, Request, status
@@ -21,6 +25,7 @@ from src.infrastructure.adapters.diffusers_renderer import DiffusersRendererAdap
 from src.infrastructure.adapters.bisenet_parser import BiSeNetParserAdapter
 from src.infrastructure.adapters.wavelet_blender import WaveletBlenderAdapter
 from src.infrastructure.adapters.codeformer_enhancer import CodeFormerEnhancerAdapter
+from src.infrastructure.adapters.instantid_refiner import InstantIDExtremeAngleRefiner
 from src.interfaces.api.sse_manager import SSEManager
 from src.interfaces.api.routers.system_router import router as system_router
 from src.interfaces.api.routers.dataset_router import router as dataset_router
@@ -39,6 +44,7 @@ class ServiceContainer:
     face_parser: BiSeNetParserAdapter
     image_blender: WaveletBlenderAdapter
     face_enhancer: CodeFormerEnhancerAdapter
+    extreme_angle_refiner: InstantIDExtremeAngleRefiner
     sse_manager: SSEManager
 
 
@@ -56,15 +62,18 @@ def create_app(
     )
 
     # 1. Initialize Dependency Container
+    from pathlib import Path
     storage = LocalStorageAdapter(models_dir=models_dir, datasets_dir=datasets_dir, outputs_dir=outputs_dir)
     repo = SQLiteMetadataRepo(db_path=db_path)
     vram = VRAMOrchestrator()
-    detector = PoseEstimatorAdapter()
-    embedder = InsightFaceAdapter()
+    detector = PoseEstimatorAdapter(model_cache_dir=models_dir)
+    embedder = InsightFaceAdapter(model_path=models_dir, shared_detector=detector)
     renderer = DiffusersRendererAdapter(model_cache_dir=models_dir)
-    parser = BiSeNetParserAdapter()
+    bisenet_pth = Path(models_dir) / "bisenet" / "parsing_bisenet.pth"
+    parser = BiSeNetParserAdapter(model_path=str(bisenet_pth) if bisenet_pth.exists() else None)
     blender = WaveletBlenderAdapter()
     enhancer = CodeFormerEnhancerAdapter(model_cache_dir=models_dir)
+    extreme_refiner = InstantIDExtremeAngleRefiner(model_cache_dir=models_dir)
     sse = SSEManager()
 
     app.state.container = ServiceContainer(
@@ -77,6 +86,7 @@ def create_app(
         face_parser=parser,
         image_blender=blender,
         face_enhancer=enhancer,
+        extreme_angle_refiner=extreme_refiner,
         sse_manager=sse,
     )
 

@@ -26,6 +26,8 @@ export default function StudioPage() {
   const [mode, setMode] = useState<"EXPRESS" | "STUDIO_PRO">("EXPRESS");
   const [targetFile, setTargetFile] = useState<File | null>(null);
   const [targetPreview, setTargetPreview] = useState<string | null>(null);
+  const [isDraggingTarget, setIsDraggingTarget] = useState<boolean>(false);
+  const [isDraggingViewport, setIsDraggingViewport] = useState<boolean>(false);
   const [activeTab, setActiveTab] = useState<"split" | "mask">("split");
   const [isRendering, setIsRendering] = useState<boolean>(false);
   const [currentProgress, setCurrentProgress] = useState<number>(0);
@@ -47,15 +49,60 @@ export default function StudioPage() {
 
   const selectedSubject = subjects.find((s) => s.subject_id === selectedSubjectId);
 
+  const applyTargetFile = React.useCallback((file: File) => {
+    if (!file.type.startsWith("image/")) {
+      setError("Formato no soportado. Arrastra o selecciona una imagen PNG, JPEG o WebP.");
+      return;
+    }
+    setTargetPreview((prev) => {
+      if (prev) URL.revokeObjectURL(prev);
+      return URL.createObjectURL(file);
+    });
+    setTargetFile(file);
+    setRenderResult(null);
+    setError(null);
+  }, []);
+
   const handleTargetFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     if (e.target.files && e.target.files[0]) {
-      const file = e.target.files[0];
-      setTargetFile(file);
-      setTargetPreview(URL.createObjectURL(file));
-      setRenderResult(null);
-      setError(null);
+      applyTargetFile(e.target.files[0]);
     }
   };
+
+  const handleDragOver = (e: React.DragEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+  };
+
+  const handleTargetDrop = (e: React.DragEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setIsDraggingTarget(false);
+    setIsDraggingViewport(false);
+    const file = e.dataTransfer.files?.[0];
+    if (file) {
+      applyTargetFile(file);
+    }
+  };
+
+  // Allow pasting an image directly with Ctrl+V anywhere in Studio
+  useEffect(() => {
+    const onPaste = (e: ClipboardEvent) => {
+      const items = e.clipboardData?.items;
+      if (!items) return;
+      for (let i = 0; i < items.length; i++) {
+        if (items[i].type.startsWith("image/")) {
+          const file = items[i].getAsFile();
+          if (file) {
+            applyTargetFile(file);
+            break;
+          }
+        }
+      }
+    };
+    window.addEventListener("paste", onPaste);
+    return () => window.removeEventListener("paste", onPaste);
+  }, [applyTargetFile]);
 
   const [renderTimestamp, setRenderTimestamp] = useState<number>(Date.now());
 
@@ -80,7 +127,7 @@ export default function StudioPage() {
         setCurrentProgress((prev) => {
           if (prev < 0.3) { setCurrentStep("Detectando estructura 3D..."); return 0.35; }
           if (prev < 0.6) { setCurrentStep("Alineando landmarks con InSwapper..."); return 0.65; }
-          if (prev < 0.8) { setCurrentStep("Inyectando identidad de Julio..."); return 0.82; }
+          if (prev < 0.8) { setCurrentStep(`Inyectando identidad de ${selectedSubject?.name || "sujeto"}...`); return 0.82; }
           if (prev < 0.95) { setCurrentStep("Restauración GPEN & Wavelet..."); return 0.95; }
           return prev;
         });
@@ -180,7 +227,24 @@ export default function StudioPage() {
             <label className="text-xs font-mono font-bold uppercase text-slate-300 block">
               2. Imagen Destino (Cualquier Ángulo / Expresión)
             </label>
-            <div className="border-2 border-dashed border-slate-600 hover:border-exon-orange p-4 text-center bg-exon-panel/40 transition-colors">
+            <div
+              onDragEnter={(e) => {
+                handleDragOver(e);
+                setIsDraggingTarget(true);
+              }}
+              onDragOver={handleDragOver}
+              onDragLeave={(e) => {
+                if (!e.currentTarget.contains(e.relatedTarget as Node)) {
+                  setIsDraggingTarget(false);
+                }
+              }}
+              onDrop={handleTargetDrop}
+              className={`border-2 border-dashed p-4 text-center transition-all duration-150 ${
+                isDraggingTarget
+                  ? "border-exon-orange bg-exon-orange/15 scale-[1.01]"
+                  : "border-slate-600 hover:border-exon-orange bg-exon-panel/40"
+              }`}
+            >
               <input
                 type="file"
                 accept="image/png,image/jpeg,image/webp"
@@ -189,12 +253,16 @@ export default function StudioPage() {
                 className="hidden"
               />
               <label htmlFor="target-upload" className="cursor-pointer block space-y-1.5">
-                <Upload className="w-6 h-6 text-exon-orange mx-auto" />
+                <Upload className={`w-6 h-6 mx-auto transition-transform duration-150 ${isDraggingTarget ? "text-white -translate-y-0.5 scale-110" : "text-exon-orange"}`} />
                 <p className="font-mono text-xs font-bold text-white uppercase">
-                  Subir Foto Destino
+                  {isDraggingTarget
+                    ? "Suelta la foto aquí"
+                    : targetFile
+                    ? `Cargada: ${targetFile.name}`
+                    : "Arrastra o Haz Clic para Subir Foto"}
                 </p>
                 <p className="text-[10px] text-slate-400">
-                  PNG, JPEG o WebP de alta resolución
+                  PNG, JPEG o WebP · También puedes pegar con Ctrl+V
                 </p>
               </label>
             </div>
@@ -283,7 +351,28 @@ export default function StudioPage() {
 
           {/* Viewport content */}
           {activeTab === "split" && (
-            <div>
+            <div
+              className="relative"
+              onDragEnter={(e) => {
+                handleDragOver(e);
+                setIsDraggingViewport(true);
+              }}
+              onDragOver={handleDragOver}
+              onDragLeave={(e) => {
+                if (!e.currentTarget.contains(e.relatedTarget as Node)) {
+                  setIsDraggingViewport(false);
+                }
+              }}
+              onDrop={handleTargetDrop}
+            >
+              {isDraggingViewport && (
+                <div className="absolute inset-0 z-30 border-4 border-dashed border-exon-orange bg-black/80 backdrop-blur-sm flex flex-col items-center justify-center pointer-events-none transition-opacity duration-150">
+                  <Upload className="w-12 h-12 text-exon-orange mb-3 animate-bounce" />
+                  <p className="font-mono font-black text-sm text-white uppercase">
+                    Suelta la imagen aquí para cargarla
+                  </p>
+                </div>
+              )}
               {targetPreview ? (
                 <SplitViewSlider
                   beforeImage={targetPreview}
@@ -298,13 +387,20 @@ export default function StudioPage() {
                   afterLabel={renderResult ? "Síntesis EXON-FACE" : "Esperando Render..."}
                 />
               ) : (
-                <div className="aspect-square max-h-[550px] border-4 border-black bg-exon-card flex flex-col items-center justify-center text-slate-500 font-mono text-xs p-6 text-center shadow-brutal-lg">
+                <label
+                  htmlFor="target-upload"
+                  className={`aspect-square max-h-[550px] border-4 border-black bg-exon-card flex flex-col items-center justify-center text-slate-500 font-mono text-xs p-6 text-center shadow-brutal-lg cursor-pointer transition-colors ${
+                    isDraggingViewport ? "border-exon-orange bg-exon-orange/10" : "hover:border-exon-orange"
+                  }`}
+                >
                   <Layers className="w-12 h-12 text-slate-600 mb-3" />
-                  <p className="font-bold uppercase text-slate-400">Visor de Comparación Vacío</p>
-                  <p className="text-[11px] mt-1">
-                    Carga una imagen destino a la izquierda para habilitar el comparador antes/después.
+                  <p className="font-bold uppercase text-slate-300">
+                    Arrastra una foto aquí o haz clic
                   </p>
-                </div>
+                  <p className="text-[11px] mt-1 text-slate-400">
+                    También puedes arrastrarla al panel izquierdo o pegarla con Ctrl+V.
+                  </p>
+                </label>
               )}
             </div>
           )}

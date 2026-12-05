@@ -15,17 +15,35 @@ export const IngestDropzone: React.FC = () => {
   const [minSharpness, setMinSharpness] = useState(80.0);
   const [files, setFiles] = useState<File[]>([]);
   const [previews, setPreviews] = useState<string[]>([]);
+  const [isDragging, setIsDragging] = useState(false);
   const [isUploading, setIsUploading] = useState(false);
   const [uploadResult, setUploadResult] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
+  const applyFiles = (selected: File[]) => {
+    const imageFiles = selected.filter((f) => f.type.startsWith("image/"));
+    if (imageFiles.length === 0) {
+      setError("Solo se permiten archivos de imagen (PNG, JPEG, WebP).");
+      return;
+    }
+    setFiles(imageFiles);
+    const previewUrls = imageFiles.map((f) => URL.createObjectURL(f));
+    setPreviews(previewUrls);
+    setError(null);
+  };
+
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     if (e.target.files) {
-      const selected = Array.from(e.target.files);
-      setFiles(selected);
-      const previewUrls = selected.map((f) => URL.createObjectURL(f));
-      setPreviews(previewUrls);
-      setError(null);
+      applyFiles(Array.from(e.target.files));
+    }
+  };
+
+  const handleDrop = (e: React.DragEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setIsDragging(false);
+    if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+      applyFiles(Array.from(e.dataTransfer.files));
     }
   };
 
@@ -118,7 +136,28 @@ export const IngestDropzone: React.FC = () => {
         />
 
         {/* File Dropzone */}
-        <div className="border-2 border-dashed border-slate-600 hover:border-exon-lime p-6 text-center bg-exon-panel/40 transition-colors">
+        <div
+          onDragEnter={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            setIsDragging(true);
+          }}
+          onDragOver={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+          }}
+          onDragLeave={(e) => {
+            if (!e.currentTarget.contains(e.relatedTarget as Node)) {
+              setIsDragging(false);
+            }
+          }}
+          onDrop={handleDrop}
+          className={`border-2 border-dashed p-6 text-center transition-all duration-150 ${
+            isDragging
+              ? "border-exon-lime bg-exon-lime/15 scale-[1.01]"
+              : "border-slate-600 hover:border-exon-lime bg-exon-panel/40"
+          }`}
+        >
           <input
             type="file"
             multiple
@@ -128,9 +167,11 @@ export const IngestDropzone: React.FC = () => {
             className="hidden"
           />
           <label htmlFor="file-upload" className="cursor-pointer block space-y-2">
-            <ImageIcon className="w-8 h-8 text-exon-lime mx-auto" />
+            <ImageIcon className={`w-8 h-8 mx-auto transition-transform duration-150 ${isDragging ? "text-white scale-110" : "text-exon-lime"}`} />
             <p className="font-mono text-xs font-bold text-white uppercase">
-              Haz clic para seleccionar fotos del sujeto
+              {isDragging
+                ? "Suelta las fotos del sujeto aquí"
+                : "Arrastra o haz clic para seleccionar fotos del sujeto"}
             </p>
             <p className="text-[11px] text-slate-400">
               Soporta PNG, JPEG, WebP (Recomendado 5 a 20 fotos en varios ángulos)

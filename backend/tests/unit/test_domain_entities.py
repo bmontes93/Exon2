@@ -7,6 +7,7 @@ from src.domain.entities import (
     HeadPose3D,
     FaceCrop,
     IdentityProfile,
+    PoseEmbeddingSample,
     RenderJob,
     RenderParams,
 )
@@ -103,6 +104,31 @@ class TestIdentityProfile:
         # Fallback to frontal if requested quadrant doesn't exist
         fallback_emb = profile.get_closest_embedding(AngleQuadrant.PROFILE_RIGHT)
         assert fallback_emb == v_front.tolist()
+
+    def test_identity_profile_continuous_3d_interpolation(self):
+        v_front = np.zeros(512, dtype=np.float64)
+        v_front[0] = 1.0
+        v_profile = np.zeros(512, dtype=np.float64)
+        v_profile[1] = 1.0
+
+        profile = IdentityProfile(
+            subject_id="subj_interp",
+            name="Angle Subject",
+            embeddings_by_quadrant={AngleQuadrant.FRONTAL: v_front.tolist()},
+            pose_samples=[
+                PoseEmbeddingSample(yaw=0.0, pitch=0.0, roll=0.0, embedding=v_front.tolist(), weight=1.0),
+                PoseEmbeddingSample(yaw=60.0, pitch=0.0, roll=0.0, embedding=v_profile.tolist(), weight=1.0),
+            ],
+        )
+
+        # Near profile (yaw=55) should lean strongly toward v_profile
+        near_prof = np.array(profile.get_interpolated_embedding(HeadPose3D(yaw=55.0, pitch=0.0, roll=0.0)))
+        assert abs(np.linalg.norm(near_prof) - 1.0) < 1e-5
+        assert near_prof[1] > near_prof[0]
+
+        # Midpoint (yaw=30) should blend equally
+        mid = np.array(profile.get_interpolated_embedding(HeadPose3D(yaw=30.0, pitch=0.0, roll=0.0)))
+        assert abs(mid[0] - mid[1]) < 1e-4
 
 
 class TestRenderJob:

@@ -63,12 +63,36 @@ class FaceCrop:
         return self.sharpness_score >= threshold
 
 
+@dataclass(frozen=True)
+class PoseEmbeddingSample:
+    """Single 512-dim identity embedding tagged with its exact 3D head pose and quality weight."""
+    yaw: float
+    pitch: float
+    roll: float
+    embedding: List[float]
+    weight: float = 1.0
+
+
+# Canonical (yaw, pitch) centers for the 7 discrete quadrants, used for smooth interpolation
+# even when a legacy profile only stores quadrant centroids.
+_QUADRANT_CENTERS: Dict[AngleQuadrant, Tuple[float, float]] = {
+    AngleQuadrant.FRONTAL: (0.0, 0.0),
+    AngleQuadrant.THREE_QUARTER_LEFT: (-30.0, 0.0),
+    AngleQuadrant.THREE_QUARTER_RIGHT: (30.0, 0.0),
+    AngleQuadrant.PROFILE_LEFT: (-65.0, 0.0),
+    AngleQuadrant.PROFILE_RIGHT: (65.0, 0.0),
+    AngleQuadrant.PITCH_UP: (0.0, 30.0),
+    AngleQuadrant.PITCH_DOWN: (0.0, -30.0),
+}
+
+
 @dataclass
 class IdentityProfile:
-    """Subject identity profile containing angle-indexed embedding vectors."""
+    """Subject identity profile containing angle-indexed embedding vectors and continuous 3D samples."""
     subject_id: str
     name: str
     embeddings_by_quadrant: Dict[AngleQuadrant, List[float]] = field(default_factory=dict)
+    pose_samples: List[PoseEmbeddingSample] = field(default_factory=list)
     created_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
 
     def get_closest_embedding(self, target_quadrant: AngleQuadrant) -> List[float]:
@@ -88,6 +112,50 @@ class IdentityProfile:
             return next(iter(self.embeddings_by_quadrant.values()))
         
         raise DomainValidationError(f"No embeddings available for subject {self.subject_id}")
+
+    def get_interpolated_embedding(
+        self, target_pose: HeadPose3D, sigma_deg: float = 22.0
+    ) -> List[float]:
+        """
+        Computes a smooth, unit-normalized identity embedding interpolated for the exact
+        (yaw, pitch) of the target face using Gaussian angular kernel weighting.
+        Uses exact pose_samples if available, otherwise interpolates across quadrant centroids.
+        """
+        import math
+        import numpy as np
+
+        candidates: List[Tuple[float, float, List[float], float]] = []
+        if self.pose_samples:
+            for s in self.pose_samples:
+                candidates.append((s.yaw, s.pitch, s.embedding, max(1e-3, s.weight)))
+        elif self.embeddings_by_quadrant:
+            for quad, vec in self.embeddings_by_quadrant.items():
+                cy, cp = _QUADRANT_CENTERS.get(quad, (0.0, 0.0))
+                candidates.append((cy, cp, vec, 1.0))
+        else:
+            raise DomainValidationError(f"No embeddings available for subject {self.subject_id}")
+
+        if len(candidates) == 1:
+            return candidates[0][2]
+
+        inv_two_sigma2 = 1.0 / (2.0 * (sigma_deg ** 2))
+        weighted_sum = np.zeros(len(candidates[0][2]), dtype=np.float64)
+        total_w = 0.0
+
+        for sy, sp, vec, q_weight in candidates:
+            # Angular distance in (yaw, pitch) space
+            dist2 = (target_pose.yaw - sy) ** 2 + (target_pose.pitch - sp) ** 2
+            ang_w = math.exp(-dist2 * inv_two_sigma2) * q_weight
+            weighted_sum += np.asarray(vec, dtype=np.float64) * ang_w
+            total_w += ang_w
+
+        if total_w < 1e-12:
+            return self.get_closest_embedding(target_pose.quadrant)
+
+        norm = float(np.linalg.norm(weighted_sum))
+        if norm > 1e-9:
+            weighted_sum /= norm
+        return weighted_sum.tolist()
 
 
 @dataclass(frozen=True)

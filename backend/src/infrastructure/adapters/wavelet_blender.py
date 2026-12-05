@@ -68,26 +68,55 @@ class WaveletBlenderAdapter(IImageBlender):
     """
 
     def match_color_cielab(
-        self, source_rgb: np.ndarray, target_rgb: np.ndarray
+        self,
+        source_rgb: np.ndarray,
+        target_rgb: np.ndarray,
+        mask: np.ndarray = None,
+        is_bgr: bool = False,
     ) -> np.ndarray:
-        """Transfers the mean and standard deviation color distribution from target to source."""
+        """Transfers the mean and standard deviation color distribution from target to source.
+        When a mask is provided, statistics are computed exclusively on facial pixels (mask > 0.3)
+        so background/hair/neon lighting does not bias skin tone matching.
+        """
         if source_rgb is None or target_rgb is None:
             return source_rgb
 
-        src_lab = _rgb_to_lab(source_rgb)
-        tgt_lab = _rgb_to_lab(target_rgb)
+        if is_bgr:
+            import cv2
+            src_lab = cv2.cvtColor(source_rgb, cv2.COLOR_BGR2LAB).astype(np.float32)
+            tgt_lab = cv2.cvtColor(target_rgb, cv2.COLOR_BGR2LAB).astype(np.float32)
+        else:
+            src_lab = _rgb_to_lab(source_rgb)
+            tgt_lab = _rgb_to_lab(target_rgb)
+
+        valid_pixels = None
+        if mask is not None:
+            mask_2d = mask[:, :, 0] if mask.ndim == 3 else mask
+            valid_pixels = mask_2d > 0.3
+            if int(np.sum(valid_pixels)) < 64:
+                valid_pixels = None
 
         matched_lab = np.zeros_like(src_lab)
 
         for c in range(3):
-            src_mean, src_std = np.mean(src_lab[:, :, c]), np.std(src_lab[:, :, c])
-            tgt_mean, tgt_std = np.mean(tgt_lab[:, :, c]), np.std(tgt_lab[:, :, c])
+            if valid_pixels is not None:
+                src_vals = src_lab[:, :, c][valid_pixels]
+                tgt_vals = tgt_lab[:, :, c][valid_pixels]
+            else:
+                src_vals = src_lab[:, :, c]
+                tgt_vals = tgt_lab[:, :, c]
+
+            src_mean, src_std = float(np.mean(src_vals)), float(np.std(src_vals))
+            tgt_mean, tgt_std = float(np.mean(tgt_vals)), float(np.std(tgt_vals))
 
             src_std = max(1e-4, src_std)
-            # Reinhard color transfer formulation
-            scale = tgt_std / src_std
+            # Clamp scale to avoid blowing out highlights/shadows on extreme side-lit profiles
+            scale = float(np.clip(tgt_std / src_std, 0.5, 1.8))
             matched_lab[:, :, c] = (src_lab[:, :, c] - src_mean) * scale + tgt_mean
 
+        if is_bgr:
+            import cv2
+            return cv2.cvtColor(np.clip(matched_lab, 0, 255).astype(np.uint8), cv2.COLOR_LAB2BGR)
         return _lab_to_rgb(matched_lab)
 
     def decompose_frequencies(
@@ -113,6 +142,7 @@ class WaveletBlenderAdapter(IImageBlender):
         original_target_rgb: np.ndarray,
         mask: np.ndarray,
         high_pass_gain: float = 1.0,
+        is_bgr: bool = False,
     ) -> np.ndarray:
         """
         Blends low frequencies of synthesized face with high frequencies of original target.
@@ -124,8 +154,10 @@ class WaveletBlenderAdapter(IImageBlender):
         else:
             mask_3d = mask.astype(np.float32)
 
-        # 1. Color match the synthesized face to target tone
-        color_matched_synth = self.match_color_cielab(synthesized_rgb, original_target_rgb)
+        # 1. Color match the synthesized face to target tone (computed strictly inside face mask)
+        color_matched_synth = self.match_color_cielab(
+            synthesized_rgb, original_target_rgb, mask=mask, is_bgr=is_bgr
+        )
 
         # 2. Decompose both images
         low_synth, high_synth = self.decompose_frequencies(color_matched_synth, sigma=2.5)
@@ -134,8 +166,12 @@ class WaveletBlenderAdapter(IImageBlender):
         # 3. Blend Low Frequencies (Smooth transition of identity)
         blended_low = (1.0 - mask_3d) * low_orig.astype(np.float32) + mask_3d * low_synth.astype(np.float32)
 
-        # 4. Blend High Frequencies (Retain original skin grain / pores on top of identity)
-        target_high_boosted = high_orig * high_pass_gain
+        # 4. Blend High Frequencies (Combine synthesized details with original skin grain / pores)
+        if high_pass_gain <= 1.0:
+            # Blend between pure synthesized detail (0.0) and original texture (1.0)
+            target_high_boosted = high_synth * (1.0 - high_pass_gain) + high_orig * high_pass_gain
+        else:
+            target_high_boosted = high_orig * high_pass_gain
         blended_high = (1.0 - mask_3d) * high_orig + mask_3d * target_high_boosted
 
         # 5. Composite back

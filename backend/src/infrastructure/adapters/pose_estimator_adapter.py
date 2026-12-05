@@ -34,22 +34,41 @@ def _rgb_to_gray(image: np.ndarray) -> np.ndarray:
 class PoseEstimatorAdapter(IFaceDetector):
     """
     Implements 3D head pose estimation and facial landmark detection using SCRFD / 3D-Landmarks.
+    Uses real 3D pose from buffalo_l (1k3d68) with multi-rotation fallback for extreme angles.
     """
 
-    def __init__(self, model_cache_dir: Optional[str] = "D:/EXON2/models"):
+    def __init__(
+        self,
+        model_cache_dir: Optional[str] = "D:/EXON2/models",
+        strict_detection: bool = False,
+    ):
         self.model_cache_dir = Path(model_cache_dir) if model_cache_dir else None
+        self.strict_detection = strict_detection
         self._analyser = None
 
     def _get_analyser(self):
         if self._analyser is None:
             try:
+                try:
+                    import torch  # Ensure CUDA/cuDNN DLLs are loaded for ONNX Runtime GPU
+                except ImportError:
+                    pass
                 from insightface.app import FaceAnalysis
-                app = FaceAnalysis(name="buffalo_l", root="D:/EXON2/models", providers=["CUDAExecutionProvider", "CPUExecutionProvider"])
+                root_dir = str(self.model_cache_dir) if self.model_cache_dir else "D:/EXON2/models"
+                app = FaceAnalysis(
+                    name="buffalo_l",
+                    root=root_dir,
+                    providers=["CUDAExecutionProvider", "CPUExecutionProvider"],
+                )
                 app.prepare(ctx_id=0, det_size=(640, 640))
                 self._analyser = app
             except Exception as e:
                 print(f"[!] Warning: Could not initialize FaceAnalysis in PoseEstimatorAdapter: {e}")
         return self._analyser
+
+    def get_shared_analyser(self):
+        """Exposes the initialized FaceAnalysis instance so other adapters don't duplicate VRAM."""
+        return self._get_analyser()
 
     def calculate_sharpness(self, image: np.ndarray) -> float:
         """Calculates image sharpness variance using the Laplacian operator."""
@@ -95,10 +114,49 @@ class PoseEstimatorAdapter(IFaceDetector):
 
         return HeadPose3D(yaw=round(yaw, 2), pitch=round(pitch, 2), roll=round(roll, 2))
 
+    def _extract_pose_3d(self, face, kps: List[Tuple[float, float]], image_size: Tuple[int, int]) -> HeadPose3D:
+        """Extracts real 3D pose from InsightFace 1k3d68 (face.pose = [pitch, yaw, roll])."""
+        raw_pose = getattr(face, "pose", None)
+        if raw_pose is not None and len(raw_pose) >= 3:
+            pitch = float(np.clip(raw_pose[0], -89.9, 89.9))
+            yaw = float(np.clip(raw_pose[1], -89.9, 89.9))
+            roll = float(np.clip(raw_pose[2], -89.9, 89.9))
+            return HeadPose3D(yaw=round(yaw, 2), pitch=round(pitch, 2), roll=round(roll, 2))
+        return self.estimate_head_pose_from_landmarks(kps, image_size=image_size)
+
+    def _detect_with_rotation(self, analyser, image: np.ndarray, angle_deg: float):
+        """Runs FaceAnalysis on a rotated copy and maps coordinates back to original space."""
+        import cv2
+        h, w = image.shape[:2]
+        if abs(angle_deg) < 1e-3:
+            return analyser.get(image), None
+
+        center = (w / 2.0, h / 2.0)
+        rot_m = cv2.getRotationMatrix2D(center, angle_deg, 1.0)
+        cos_a = abs(rot_m[0, 0])
+        sin_a = abs(rot_m[0, 1])
+        new_w = int(h * sin_a + w * cos_a)
+        new_h = int(h * cos_a + w * sin_a)
+        rot_m[0, 2] += (new_w / 2.0) - center[0]
+        rot_m[1, 2] += (new_h / 2.0) - center[1]
+
+        rotated = cv2.warpAffine(image, rot_m, (new_w, new_h), borderMode=cv2.BORDER_REPLICATE)
+        faces = analyser.get(rotated)
+        if not faces:
+            return [], None
+
+        inv_m = cv2.invertAffineTransform(rot_m)
+        return faces, inv_m
+
+    def _map_points(self, pts: np.ndarray, inv_m: np.ndarray) -> np.ndarray:
+        ones = np.ones((pts.shape[0], 1), dtype=np.float32)
+        homo = np.hstack([pts.astype(np.float32), ones])
+        return (inv_m @ homo.T).T
+
     def detect_all_faces(
         self, image: np.ndarray, min_confidence: float = 0.50
     ) -> List[FaceCrop]:
-        """Detects all faces in the provided image with real 3D landmarks."""
+        """Detects all faces in the provided image with real 3D landmarks and multi-rotation fallback."""
         if image is None or image.size == 0:
             return []
 
@@ -107,33 +165,66 @@ class PoseEstimatorAdapter(IFaceDetector):
 
         if analyser is not None:
             try:
-                # InsightFace expects BGR / RGB
-                faces = analyser.get(image)
-                if faces:
+                # Try upright first; if no face found (e.g. heavy roll or tilted profile), try rotated views
+                for angle_deg in (0.0, -45.0, 45.0, -90.0, 90.0):
+                    faces, inv_m = self._detect_with_rotation(analyser, image, angle_deg)
+                    if not faces:
+                        continue
+
                     crops = []
                     for face in faces:
-                        bbox = face.bbox.astype(int)
-                        x1 = max(0, int(bbox[0]))
-                        y1 = max(0, int(bbox[1]))
-                        x2 = min(w, int(bbox[2]))
-                        y2 = min(h, int(bbox[3]))
+                        det_score = float(getattr(face, "det_score", 0.0))
+                        if det_score < min_confidence:
+                            continue
+
+                        kps_arr = np.array(face.kps, dtype=np.float32)
+                        lmk_106_arr = (
+                            np.array(face.landmark_2d_106, dtype=np.float32)
+                            if hasattr(face, "landmark_2d_106") and face.landmark_2d_106 is not None
+                            else None
+                        )
+
+                        if inv_m is not None:
+                            kps_arr = self._map_points(kps_arr, inv_m)
+                            if lmk_106_arr is not None:
+                                lmk_106_arr = self._map_points(lmk_106_arr, inv_m)
+                            bx1, by1, bx2, by2 = face.bbox
+                            corners = np.array([[bx1, by1], [bx2, by1], [bx2, by2], [bx1, by2]], dtype=np.float32)
+                            mapped_corners = self._map_points(corners, inv_m)
+                            x1 = max(0, int(np.min(mapped_corners[:, 0])))
+                            y1 = max(0, int(np.min(mapped_corners[:, 1])))
+                            x2 = min(w, int(np.max(mapped_corners[:, 0])))
+                            y2 = min(h, int(np.max(mapped_corners[:, 1])))
+                        else:
+                            bbox = face.bbox.astype(int)
+                            x1 = max(0, int(bbox[0]))
+                            y1 = max(0, int(bbox[1]))
+                            x2 = min(w, int(bbox[2]))
+                            y2 = min(h, int(bbox[3]))
 
                         if x2 - x1 < 20 or y2 - y1 < 20:
                             continue
 
-                        kps = [(float(pt[0]), float(pt[1])) for pt in face.kps]
+                        kps = [(float(pt[0]), float(pt[1])) for pt in kps_arr]
                         face_roi = image[y1:y2, x1:x2]
                         sharpness = self.calculate_sharpness(face_roi)
-                        pose = self.estimate_head_pose_from_landmarks(kps, image_size=(w, h))
+                        pose = self._extract_pose_3d(face, kps, image_size=(w, h))
+                        if inv_m is not None:
+                            adjusted_roll = float(np.clip(pose.roll - angle_deg, -89.9, 89.9))
+                            pose = HeadPose3D(yaw=pose.yaw, pitch=pose.pitch, roll=round(adjusted_roll, 2))
 
-                        emb_list = face.normed_embedding.tolist() if hasattr(face, "normed_embedding") and face.normed_embedding is not None else None
-                        lmk_106 = face.landmark_2d_106.tolist() if hasattr(face, "landmark_2d_106") and face.landmark_2d_106 is not None else None
+                        emb_list = (
+                            face.normed_embedding.tolist()
+                            if hasattr(face, "normed_embedding") and face.normed_embedding is not None
+                            else None
+                        )
+                        lmk_106 = lmk_106_arr.tolist() if lmk_106_arr is not None else None
                         crops.append(
                             FaceCrop(
                                 bbox=(x1, y1, x2, y2),
                                 landmarks=kps,
                                 pose=pose,
-                                confidence=float(face.det_score),
+                                confidence=det_score,
                                 sharpness_score=sharpness,
                                 embedding=emb_list,
                                 landmark_2d_106=lmk_106,
@@ -141,10 +232,15 @@ class PoseEstimatorAdapter(IFaceDetector):
                         )
                     if crops:
                         return crops
+
+                if self.strict_detection:
+                    return []
             except Exception as e:
                 print(f"[!] FaceAnalysis detection failed: {e}")
 
-        # Fallback heuristic
+        # Fallback heuristic (only for non-strict / unit test environments without models)
+        if self.strict_detection:
+            return []
         crops = []
         if image.mean() > 5.0 and w >= 50 and h >= 50:
             pad_w = int(w * 0.1)

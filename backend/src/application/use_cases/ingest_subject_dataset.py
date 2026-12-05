@@ -3,7 +3,7 @@ from dataclasses import dataclass, field
 from typing import List, Dict, Optional
 import numpy as np
 
-from src.domain.entities import IdentityProfile
+from src.domain.entities import HeadPose3D, IdentityProfile, PoseEmbeddingSample
 from src.domain.enums import AngleQuadrant
 from src.domain.exceptions import DomainValidationError
 from src.application.ports.face_detector import IFaceDetector
@@ -63,6 +63,7 @@ class IngestSubjectDatasetUseCase:
             raise DomainValidationError("At least one image is required for dataset ingestion")
 
         embeddings_by_quadrant_accum: Dict[AngleQuadrant, List[List[float]]] = {}
+        pose_samples: List[PoseEmbeddingSample] = []
         processed = 0
         valid_faces = 0
         discarded = 0
@@ -102,12 +103,60 @@ class IngestSubjectDatasetUseCase:
                 face_roi = item.image_np[y1:y2, x1:x2]
                 embedding = self.identity_extractor.extract_embedding(face_roi)
 
-            # 6. Group by 3D pose quadrant
+            # 6. Group by 3D pose quadrant & store continuous 3D pose sample
             quadrant = crop.pose.quadrant
             if quadrant not in embeddings_by_quadrant_accum:
                 embeddings_by_quadrant_accum[quadrant] = []
             embeddings_by_quadrant_accum[quadrant].append(embedding)
+
+            bx1, by1, bx2, by2 = crop.bbox
+            area_weight = float(crop.confidence) * float(np.sqrt(max(1, (bx2 - bx1) * (by2 - by1))))
+            pose_samples.append(
+                PoseEmbeddingSample(
+                    yaw=crop.pose.yaw,
+                    pitch=crop.pose.pitch,
+                    roll=crop.pose.roll,
+                    embedding=embedding,
+                    weight=round(area_weight, 3),
+                )
+            )
             valid_faces += 1
+
+            # 6b. Automatic Horizontal Flip Augmentation for non-frontal angles (|yaw| >= 12°)
+            # Mirrors left <-> right 3/4 and profile angles to double angular coverage automatically.
+            if abs(crop.pose.yaw) >= 12.0 and item.image_np is not None and item.image_np.ndim == 3:
+                try:
+                    flipped_img = np.ascontiguousarray(item.image_np[:, ::-1, :])
+                    flipped_crop = self.face_detector.detect_primary_face(
+                        flipped_img, min_confidence=min_confidence
+                    )
+                    if flipped_crop.embedding is not None:
+                        mirrored_emb = flipped_crop.embedding
+                    else:
+                        fx1, fy1, fx2, fy2 = flipped_crop.bbox
+                        mirrored_emb = self.identity_extractor.extract_embedding(
+                            flipped_img[fy1:fy2, fx1:fx2]
+                        )
+                    mirrored_pose = HeadPose3D(
+                        yaw=round(-crop.pose.yaw, 2),
+                        pitch=crop.pose.pitch,
+                        roll=round(-crop.pose.roll, 2),
+                    )
+                    mirrored_quad = mirrored_pose.quadrant
+                    if mirrored_quad not in embeddings_by_quadrant_accum:
+                        embeddings_by_quadrant_accum[mirrored_quad] = []
+                    embeddings_by_quadrant_accum[mirrored_quad].append(mirrored_emb)
+                    pose_samples.append(
+                        PoseEmbeddingSample(
+                            yaw=mirrored_pose.yaw,
+                            pitch=mirrored_pose.pitch,
+                            roll=mirrored_pose.roll,
+                            embedding=mirrored_emb,
+                            weight=round(area_weight * 0.85, 3),
+                        )
+                    )
+                except Exception:
+                    pass
 
         if valid_faces == 0:
             raise DomainValidationError("No valid, sharp faces could be extracted from the dataset")
@@ -122,6 +171,7 @@ class IngestSubjectDatasetUseCase:
             subject_id=subject_id,
             name=name,
             embeddings_by_quadrant=final_embeddings,
+            pose_samples=pose_samples,
         )
         self.metadata_repo.save_subject_profile(profile)
 
