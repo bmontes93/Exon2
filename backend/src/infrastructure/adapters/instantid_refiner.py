@@ -120,21 +120,23 @@ class InstantIDExtremeAngleRefiner:
                 pipe.scheduler = EulerDiscreteScheduler.from_config(pipe.scheduler.config)
                 self._is_lightning = False
 
-            pipe.load_ip_adapter_instantid(str(diff_dir / "InstantID" / "ip-adapter.bin"))
-
-            # Auto-load trained SDXL LoRA if present (enhances 3D bone structure & likeness in profiles)
+            # Auto-load & fuse trained SDXL LoRA BEFORE InstantID attaches custom IP attention processors
             sdxl_lora_dir = self.model_cache_dir / "loras" / "masiel_sdxl_lora"
             self._has_sdxl_lora = False
             if sdxl_lora_dir.exists() and (sdxl_lora_dir / "pytorch_lora_weights.safetensors").exists():
                 try:
                     pipe.load_lora_weights(str(sdxl_lora_dir))
                     pipe.fuse_lora(lora_scale=0.65)
+                    pipe.unload_lora_weights()
                     self._has_sdxl_lora = True
                     print("[OK] SDXL LoRA cargado y fusionado en InstantIDExtremeAngleRefiner")
                 except Exception as lora_err:
                     print(f"[!] Warning: Could not load SDXL LoRA: {lora_err}")
 
-            pipe.enable_vae_slicing()
+            pipe.load_ip_adapter_instantid(str(diff_dir / "InstantID" / "ip-adapter.bin"))
+
+            if hasattr(pipe, "vae") and hasattr(pipe.vae, "enable_slicing"):
+                pipe.vae.enable_slicing()
             if torch.cuda.is_available():
                 pipe.enable_model_cpu_offload()
             self._pipe = pipe

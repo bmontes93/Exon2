@@ -228,9 +228,12 @@ def main():
             print(f"    Step {step:4d}/{TOTAL_STEPS} | Loss: {avg_loss:.4f} | Elapsed: {elapsed:5.1f}s | Peak VRAM: {vram_gb:.2f} GB", flush=True)
             running_loss = 0.0
 
-    # Export in standard Diffusers LoRA safetensors format
+    # Export in standard Diffusers LoRA safetensors format (strip PEFT base_model.model. wrapper)
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
-    unet_lora_state = convert_state_dict_to_diffusers(get_peft_model_state_dict(unet))
+    raw_lora_state = convert_state_dict_to_diffusers(get_peft_model_state_dict(unet))
+    unet_lora_state = {
+        k.replace("base_model.model.", ""): v for k, v in raw_lora_state.items()
+    }
     StableDiffusionXLPipeline.save_lora_weights(
         save_directory=str(OUTPUT_DIR),
         unet_lora_layers=unet_lora_state,
