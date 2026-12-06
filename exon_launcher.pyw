@@ -308,11 +308,12 @@ def main():
                     # Never auto-shutdown while a GPU render/ingest job is actively running
                     if state.get("busy"):
                         continue
-                    # Fast shutdown ~3.5s after last tab closes (allows F5 refresh / page nav)
-                    if state.get("tab_closed") and (state.get("seconds_since_close") or 0) >= 3.5:
+                    # Fast shutdown ~5s after last tab actually closes (allows F5 refresh / page nav)
+                    if state.get("tab_closed") and (state.get("seconds_since_close") or 0) >= 5.0:
                         break
-                    # Failsafe shutdown if browser crashed / stopped sending heartbeats for 15s
-                    if (state.get("seconds_since_heartbeat") or 0) >= 15.0:
+                    # Failsafe shutdown only if browser crashed / truly gone for 30 minutes
+                    # (Chrome/Edge throttle background tabs, so short timeouts kill active sessions!)
+                    if (state.get("seconds_since_heartbeat") or 0) >= 1800.0:
                         break
                 elif time.time() - launch_time > 120.0:
                     # Browser never connected after 2 minutes -> free resources

@@ -27,13 +27,23 @@ export function SessionHeartbeat() {
       }
     };
 
+    const onVisible = () => {
+      if (document.visibilityState === "visible") {
+        ping();
+      }
+    };
+
     ping();
-    const timer = window.setInterval(ping, 2500);
+    const timer = window.setInterval(ping, 5000);
+    window.addEventListener("focus", ping);
+    document.addEventListener("visibilitychange", onVisible);
     window.addEventListener("pagehide", notifyClose);
     window.addEventListener("beforeunload", notifyClose);
 
     return () => {
       window.clearInterval(timer);
+      window.removeEventListener("focus", ping);
+      document.removeEventListener("visibilitychange", onVisible);
       window.removeEventListener("pagehide", notifyClose);
       window.removeEventListener("beforeunload", notifyClose);
     };
