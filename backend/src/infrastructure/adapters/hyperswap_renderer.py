@@ -182,10 +182,13 @@ class HyperSwapRendererAdapter(INeuralRenderer):
 
                 source_tensor = s_emb.reshape(1, 512).astype(np.float32)
 
-                # 2. Pixel Boost 512 (2x2 interleaved space-to-batch, FaceFusion v3 technique):
-                #    Aligns face at 512x512, splits into 4 full-face 256x256 sub-pixel views,
-                #    swaps each on CUDA, and re-interleaves into a true 512x512 swapped face!
-                boost_factor = 2 if self._crop_size == 256 else 1
+                # 2. Adaptive Pixel Boost 512 (2x2 interleaved space-to-batch, FaceFusion v3):
+                #    Only enable 512x512 boost on medium/close-up faces (>= 180px); on tiny wide-shot
+                #    faces (< 180px), native 256x256 avoids blurry over-upscaling & preserves swap strength.
+                face_px = 256
+                if bbox is not None and len(bbox) == 4:
+                    face_px = max(int(bbox[2] - bbox[0]), int(bbox[3] - bbox[1]))
+                boost_factor = 2 if (self._crop_size == 256 and face_px >= 180) else 1
                 boost_size = self._crop_size * boost_factor
                 aligned_bgr, M = self._align_crop(full_image, landmarks, out_size=boost_size)
 

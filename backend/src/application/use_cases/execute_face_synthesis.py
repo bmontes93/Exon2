@@ -196,9 +196,20 @@ class ExecuteFaceSynthesisUseCase:
                         aligned_swapped = restored_expr
                         expression_restored = True
 
-                enhanced_aligned = self.face_enhancer.enhance_face(
-                    aligned_swapped, fidelity=params.codeformer_fidelity
+                source_face_px = max(
+                    int(target_crop.bbox[2] - target_crop.bbox[0]),
+                    int(target_crop.bbox[3] - target_crop.bbox[1]),
                 )
+                try:
+                    enhanced_aligned = self.face_enhancer.enhance_face(
+                        aligned_swapped,
+                        fidelity=params.codeformer_fidelity,
+                        source_face_px=source_face_px,
+                    )
+                except TypeError:
+                    enhanced_aligned = self.face_enhancer.enhance_face(
+                        aligned_swapped, fidelity=params.codeformer_fidelity
+                    )
 
                 flux_lora_used = False
                 if aligned_post_refiner is not None:

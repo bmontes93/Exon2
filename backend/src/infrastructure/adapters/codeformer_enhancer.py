@@ -14,44 +14,64 @@ class CodeFormerEnhancerAdapter(IFaceEnhancer):
 
     def __init__(self, model_cache_dir: Optional[str] = "D:/EXON2/models"):
         self.model_cache_dir = Path(model_cache_dir) if model_cache_dir else None
-        self._gpen_session = None
-        self._gpen_size = 512
+        self._gpen_1024_session = None
+        self._gpen_512_session = None
 
-    def _get_gpen_session(self):
-        if self._gpen_session is None and self.model_cache_dir:
-            # Prefer GPEN-BFR-1024 (4x micro-detail for eyes/skin), fallback to GPEN-BFR-512
-            candidates = [
-                self.model_cache_dir / "codeformer" / "gpen_bfr_1024.onnx",
-                self.model_cache_dir / "codeformer" / "GPEN-BFR-512.onnx",
-            ]
-            gpen_path = next(
-                (p for p in candidates if p.exists() and p.stat().st_size > 10_000_000),
-                None,
+    def _load_onnx(self, path: Path):
+        if not (path.exists() and path.stat().st_size > 10_000_000):
+            return None
+        try:
+            try:
+                import torch  # Ensure CUDA/cuDNN DLLs are loaded for ONNX Runtime GPU
+            except ImportError:
+                pass
+            import onnxruntime as ort
+            return ort.InferenceSession(
+                str(path),
+                providers=["CUDAExecutionProvider", "CPUExecutionProvider"],
             )
-            if gpen_path is not None:
-                try:
-                    try:
-                        import torch  # Ensure CUDA/cuDNN DLLs are loaded for ONNX Runtime GPU
-                    except ImportError:
-                        pass
-                    import onnxruntime as ort
-                    providers = ["CUDAExecutionProvider", "CPUExecutionProvider"]
-                    sess = ort.InferenceSession(str(gpen_path), providers=providers)
-                    shape = sess.get_inputs()[0].shape
-                    if len(shape) == 4 and isinstance(shape[2], int) and shape[2] > 0:
-                        self._gpen_size = int(shape[2])
-                    self._gpen_session = sess
-                except Exception:
-                    pass
-        return self._gpen_session
+        except Exception:
+            return None
+
+    def _get_gpen_session(self, prefer_512: bool = False):
+        if not self.model_cache_dir:
+            return None, 512
+
+        if prefer_512:
+            if self._gpen_512_session is None:
+                self._gpen_512_session = self._load_onnx(
+                    self.model_cache_dir / "codeformer" / "GPEN-BFR-512.onnx"
+                )
+            if self._gpen_512_session is not None:
+                return self._gpen_512_session, 512
+
+        if self._gpen_1024_session is None:
+            self._gpen_1024_session = self._load_onnx(
+                self.model_cache_dir / "codeformer" / "gpen_bfr_1024.onnx"
+            )
+        if self._gpen_1024_session is not None:
+            return self._gpen_1024_session, 1024
+
+        if self._gpen_512_session is None:
+            self._gpen_512_session = self._load_onnx(
+                self.model_cache_dir / "codeformer" / "GPEN-BFR-512.onnx"
+            )
+        if self._gpen_512_session is not None:
+            return self._gpen_512_session, 512
+        return None, 512
 
     def enhance_face(
         self,
         face_crop: np.ndarray,
         fidelity: float = 0.75,
         fidelity_weight: Optional[float] = None,
+        source_face_px: Optional[int] = None,
     ) -> np.ndarray:
-        """Restores and sharpens facial features with neural super-resolution."""
+        """Restores and sharpens facial features with size-adaptive neural super-resolution.
+
+        For small faces in wide/full-body shots (source_face_px < 240), uses GPEN-512 with
+        reduced weight so it does not over-smooth skin or hallucinate mismatched eye irises.
+        """
         eff_fidelity = fidelity_weight if fidelity_weight is not None else fidelity
         if not (0.0 <= eff_fidelity <= 1.0):
             raise DomainValidationError(
@@ -61,15 +81,15 @@ class CodeFormerEnhancerAdapter(IFaceEnhancer):
         if face_crop is None or face_crop.size == 0:
             return face_crop
 
-        session = self._get_gpen_session()
+        is_small_face = source_face_px is not None and source_face_px < 240
+        session, gsize = self._get_gpen_session(prefer_512=is_small_face)
         if session is not None:
             try:
                 import cv2
                 orig_h, orig_w = face_crop.shape[:2]
-                gsize = self._gpen_size
                 resized = cv2.resize(face_crop, (gsize, gsize), interpolation=cv2.INTER_LANCZOS4)
 
-                # Convert BGR (OpenCV) -> RGB and normalize to [-1, 1] for GPEN-BFR-512
+                # Convert BGR (OpenCV) -> RGB and normalize to [-1, 1] for GPEN
                 rgb = cv2.cvtColor(resized, cv2.COLOR_BGR2RGB)
                 blob = (rgb.astype(np.float32) / 127.5) - 1.0
                 blob = np.transpose(blob, (2, 0, 1))
@@ -78,7 +98,7 @@ class CodeFormerEnhancerAdapter(IFaceEnhancer):
                 inputs = {session.get_inputs()[0].name: blob}
                 out = session.run(None, inputs)[0]
 
-                # Out format: [1, 3, 512, 512] RGB float in [-1, 1] -> convert back to BGR
+                # Out format: [1, 3, gsize, gsize] RGB float in [-1, 1] -> convert back to BGR
                 out_img = np.squeeze(out, axis=0)
                 out_img = np.transpose(out_img, (1, 2, 0))
                 out_rgb = np.clip((out_img + 1.0) * 127.5, 0, 255).astype(np.uint8)
@@ -88,6 +108,11 @@ class CodeFormerEnhancerAdapter(IFaceEnhancer):
 
                 # Higher fidelity preserves more original detail; lower fidelity applies stronger GPEN restoration
                 gpen_weight = float(np.clip(0.90 - 0.55 * eff_fidelity, 0.25, 0.95))
+                if is_small_face:
+                    # Gently attenuate GPEN on small wide-shot faces to preserve eye color & natural texture
+                    size_scale = float(np.clip(source_face_px / 240.0, 0.35, 1.0))
+                    gpen_weight *= size_scale
+
                 result = cv2.addWeighted(
                     enhanced, gpen_weight,
                     face_crop, (1.0 - gpen_weight),

@@ -175,5 +175,36 @@ class WaveletBlenderAdapter(IImageBlender):
         blended_high = (1.0 - mask_3d) * high_orig + mask_3d * target_high_boosted
 
         # 5. Composite back
-        final_composite = np.clip(blended_low + blended_high, 0, 255).astype(np.uint8)
+        blended_float = blended_low + blended_high
+
+        # 6. Sensor Grain Matching: measure fine high-ISO camera grain in original target
+        #    and match it onto the synthesized face so phone/evening shots don't look airbrushed.
+        try:
+            mask_2d = mask_3d[:, :, 0]
+            face_region = mask_2d > 0.35
+            if int(np.sum(face_region)) >= 128:
+                orig_f = original_target_rgb.astype(np.float32)
+                orig_lum = 0.299 * orig_f[:, :, 0] + 0.587 * orig_f[:, :, 1] + 0.114 * orig_f[:, :, 2]
+                out_lum = 0.299 * blended_float[:, :, 0] + 0.587 * blended_float[:, :, 1] + 0.114 * blended_float[:, :, 2]
+
+                orig_grain = orig_lum - _gaussian_blur_2d(orig_lum, sigma=1.0)
+                out_grain = out_lum - _gaussian_blur_2d(out_lum, sigma=1.0)
+
+                sigma_orig = float(np.std(orig_grain[face_region]))
+                sigma_out = float(np.std(out_grain[face_region]))
+
+                if sigma_orig > sigma_out * 1.08:
+                    delta_sigma = float(np.sqrt(max(0.0, sigma_orig ** 2 - sigma_out ** 2)))
+                    delta_sigma = float(np.clip(delta_sigma * 0.75, 0.0, 9.0))
+                    if delta_sigma > 0.35:
+                        rng = np.random.default_rng(seed=42)
+                        h_g, w_g = orig_lum.shape
+                        # Mostly luminance grain + slight chroma grain (authentic CMOS sensor look)
+                        luma_noise = rng.normal(0.0, delta_sigma, (h_g, w_g, 1)).astype(np.float32)
+                        chroma_noise = rng.normal(0.0, delta_sigma * 0.25, (h_g, w_g, 3)).astype(np.float32)
+                        blended_float = blended_float + (luma_noise + chroma_noise) * mask_3d
+        except Exception:
+            pass
+
+        final_composite = np.clip(blended_float, 0, 255).astype(np.uint8)
         return final_composite
