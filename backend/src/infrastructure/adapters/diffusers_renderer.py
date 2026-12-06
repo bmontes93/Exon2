@@ -32,18 +32,32 @@ class DiffusersRendererAdapter(INeuralRenderer):
 
     def _get_swapper(self):
         if self._swapper is None:
-            swapper_path = Path("D:/EXON2/models/swappers/inswapper_128.onnx")
-            if swapper_path.exists():
+            base_dir = self.model_cache_dir or Path("D:/EXON2/models")
+            # Prefer ReSwapper 256 (4x pixels & stronger identity lock), fallback to INSwapper 128
+            candidates = [
+                base_dir / "swappers" / "reswapper_256.onnx",
+                base_dir / "swappers" / "inswapper_128.onnx",
+            ]
+            swapper_path = next(
+                (p for p in candidates if p.exists() and p.stat().st_size > 10_000_000),
+                None,
+            )
+            if swapper_path is not None:
                 try:
                     try:
                         import torch  # Ensure CUDA/cuDNN DLLs are loaded for ONNX Runtime GPU
                     except ImportError:
                         pass
-                    import insightface
-                    from insightface.model_zoo import get_model
-                    self._swapper = get_model(str(swapper_path), providers=["CUDAExecutionProvider", "CPUExecutionProvider"])
+                    import onnxruntime as ort
+                    from insightface.model_zoo.inswapper import INSwapper
+
+                    sess = ort.InferenceSession(
+                        str(swapper_path),
+                        providers=["CUDAExecutionProvider", "CPUExecutionProvider"],
+                    )
+                    self._swapper = INSwapper(model_file=str(swapper_path), session=sess)
                 except Exception as e:
-                    print(f"[!] Warning: Could not initialize INSwapper: {e}")
+                    print(f"[!] Warning: Could not initialize swapper ({swapper_path.name}): {e}")
         return self._swapper
 
     def render_face_swap(

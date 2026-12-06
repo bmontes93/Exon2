@@ -15,11 +15,20 @@ class CodeFormerEnhancerAdapter(IFaceEnhancer):
     def __init__(self, model_cache_dir: Optional[str] = "D:/EXON2/models"):
         self.model_cache_dir = Path(model_cache_dir) if model_cache_dir else None
         self._gpen_session = None
+        self._gpen_size = 512
 
     def _get_gpen_session(self):
         if self._gpen_session is None and self.model_cache_dir:
-            gpen_path = self.model_cache_dir / "codeformer" / "GPEN-BFR-512.onnx"
-            if gpen_path.exists():
+            # Prefer GPEN-BFR-1024 (4x micro-detail for eyes/skin), fallback to GPEN-BFR-512
+            candidates = [
+                self.model_cache_dir / "codeformer" / "gpen_bfr_1024.onnx",
+                self.model_cache_dir / "codeformer" / "GPEN-BFR-512.onnx",
+            ]
+            gpen_path = next(
+                (p for p in candidates if p.exists() and p.stat().st_size > 10_000_000),
+                None,
+            )
+            if gpen_path is not None:
                 try:
                     try:
                         import torch  # Ensure CUDA/cuDNN DLLs are loaded for ONNX Runtime GPU
@@ -27,7 +36,11 @@ class CodeFormerEnhancerAdapter(IFaceEnhancer):
                         pass
                     import onnxruntime as ort
                     providers = ["CUDAExecutionProvider", "CPUExecutionProvider"]
-                    self._gpen_session = ort.InferenceSession(str(gpen_path), providers=providers)
+                    sess = ort.InferenceSession(str(gpen_path), providers=providers)
+                    shape = sess.get_inputs()[0].shape
+                    if len(shape) == 4 and isinstance(shape[2], int) and shape[2] > 0:
+                        self._gpen_size = int(shape[2])
+                    self._gpen_session = sess
                 except Exception:
                     pass
         return self._gpen_session
@@ -53,7 +66,8 @@ class CodeFormerEnhancerAdapter(IFaceEnhancer):
             try:
                 import cv2
                 orig_h, orig_w = face_crop.shape[:2]
-                resized = cv2.resize(face_crop, (512, 512), interpolation=cv2.INTER_LANCZOS4)
+                gsize = self._gpen_size
+                resized = cv2.resize(face_crop, (gsize, gsize), interpolation=cv2.INTER_LANCZOS4)
 
                 # Convert BGR (OpenCV) -> RGB and normalize to [-1, 1] for GPEN-BFR-512
                 rgb = cv2.cvtColor(resized, cv2.COLOR_BGR2RGB)

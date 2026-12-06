@@ -73,22 +73,68 @@ class HyperSwapRendererAdapter(INeuralRenderer):
                     print(f"[!] Warning: Could not initialize HyperSwap ONNX: {e}")
         return self._session
 
-    def _align_crop(self, full_image: np.ndarray, landmarks: List[Tuple[float, float]]):
+    def _align_crop(
+        self,
+        full_image: np.ndarray,
+        landmarks: List[Tuple[float, float]],
+        out_size: Optional[int] = None,
+    ):
         import cv2
 
+        size = int(out_size or self._crop_size)
         src_pts = np.array(landmarks[:5], dtype=np.float32)
-        dst_pts = _ARCFACE_128_V2_NORM * float(self._crop_size)
+        dst_pts = _ARCFACE_128_V2_NORM * float(size)
         M, _ = cv2.estimateAffinePartial2D(src_pts, dst_pts, method=cv2.RANSAC, ransacReprojThreshold=100)
         if M is None:
             M, _ = cv2.estimateAffinePartial2D(src_pts, dst_pts)
         aligned = cv2.warpAffine(
             full_image,
             M,
-            (self._crop_size, self._crop_size),
+            (size, size),
             borderMode=cv2.BORDER_REPLICATE,
             flags=cv2.INTER_AREA,
         )
         return aligned, M
+
+    def _run_single_pass(
+        self,
+        session,
+        aligned_bgr_256: np.ndarray,
+        source_tensor: np.ndarray,
+    ) -> Tuple[np.ndarray, Optional[np.ndarray]]:
+        import cv2
+
+        rgb = cv2.cvtColor(aligned_bgr_256, cv2.COLOR_BGR2RGB).astype(np.float32) / 255.0
+        rgb = (rgb - 0.5) / 0.5
+        target_tensor = np.transpose(rgb, (2, 0, 1))[np.newaxis, ...].astype(np.float32)
+
+        outputs = session.run(
+            None,
+            {
+                self._source_input_name: source_tensor,
+                self._target_input_name: target_tensor,
+            },
+        )
+        out = outputs[0]
+        learned_mask = outputs[1] if len(outputs) > 1 else None
+
+        out_img = np.squeeze(out, axis=0)
+        out_img = np.transpose(out_img, (1, 2, 0))
+        if float(np.min(out_img)) < -0.1:
+            out_img = (out_img * 0.5 + 0.5) * 255.0
+        else:
+            out_img = out_img * 255.0
+        out_rgb = np.clip(out_img, 0, 255).astype(np.uint8)
+        swapped_bgr = cv2.cvtColor(out_rgb, cv2.COLOR_RGB2BGR)
+
+        lm_out = None
+        if learned_mask is not None:
+            lm = np.squeeze(learned_mask).astype(np.float32)
+            if lm.shape == (self._crop_size, self._crop_size):
+                if float(np.min(lm)) < -0.1:
+                    lm = lm * 0.5 + 0.5
+                lm_out = np.clip(lm, 0.0, 1.0)
+        return swapped_bgr, lm_out
 
     def render_face_swap(
         self,
@@ -115,15 +161,7 @@ class HyperSwapRendererAdapter(INeuralRenderer):
             try:
                 import cv2
 
-                # 1. Align target face to 256x256 using arcface_128 template
-                aligned_bgr, M = self._align_crop(full_image, landmarks)
-
-                # 2. Preprocess target crop: BGR -> RGB, normalize to [-1, 1] (mean=0.5, std=0.5)
-                rgb = cv2.cvtColor(aligned_bgr, cv2.COLOR_BGR2RGB).astype(np.float32) / 255.0
-                rgb = (rgb - 0.5) / 0.5
-                target_tensor = np.transpose(rgb, (2, 0, 1))[np.newaxis, ...].astype(np.float32)
-
-                # 3. Prepare unit-normalized 512-dim source embedding with target-contrastive balancing
+                # 1. Prepare unit-normalized 512-dim source embedding with target-contrastive balancing
                 #    HyperSwap 1C preserves strong target skip-features; subtracting target_embedding
                 #    and re-normalizing unlocks full source identity transfer (+0.77 cosine likeness).
                 s_emb = np.asarray(identity_embedding, dtype=np.float32)
@@ -144,52 +182,52 @@ class HyperSwapRendererAdapter(INeuralRenderer):
 
                 source_tensor = s_emb.reshape(1, 512).astype(np.float32)
 
-                # 4. Run HyperSwap 256 ONNX inference on RTX 3070 CUDA
-                outputs = session.run(
-                    None,
-                    {
-                        self._source_input_name: source_tensor,
-                        self._target_input_name: target_tensor,
-                    },
-                )
-                out = outputs[0]
-                learned_mask = outputs[1] if len(outputs) > 1 else None
+                # 2. Pixel Boost 512 (2x2 interleaved space-to-batch, FaceFusion v3 technique):
+                #    Aligns face at 512x512, splits into 4 full-face 256x256 sub-pixel views,
+                #    swaps each on CUDA, and re-interleaves into a true 512x512 swapped face!
+                boost_factor = 2 if self._crop_size == 256 else 1
+                boost_size = self._crop_size * boost_factor
+                aligned_bgr, M = self._align_crop(full_image, landmarks, out_size=boost_size)
 
-                # 5. Postprocess output: [-1, 1] RGB -> uint8 BGR
-                out_img = np.squeeze(out, axis=0)
-                out_img = np.transpose(out_img, (1, 2, 0))
-                if float(np.min(out_img)) < -0.1:
-                    out_img = (out_img * 0.5 + 0.5) * 255.0
+                if boost_factor == 2:
+                    swapped_crop_bgr = np.zeros_like(aligned_bgr)
+                    lm_accum = np.zeros((boost_size, boost_size), dtype=np.float32)
+                    has_lm = False
+                    for dy in range(2):
+                        for dx in range(2):
+                            sub_in = aligned_bgr[dy::2, dx::2]
+                            sub_out, sub_lm = self._run_single_pass(session, sub_in, source_tensor)
+                            swapped_crop_bgr[dy::2, dx::2] = sub_out
+                            if sub_lm is not None:
+                                lm_accum[dy::2, dx::2] = sub_lm
+                                has_lm = True
+                    # Subtle 3x3 smoothing eliminates any 1px checkerboard phase mismatch
+                    swapped_crop_bgr = cv2.GaussianBlur(swapped_crop_bgr, (3, 3), 0.45)
+                    learned_mask_full = lm_accum if has_lm else None
                 else:
-                    out_img = out_img * 255.0
-                out_rgb = np.clip(out_img, 0, 255).astype(np.uint8)
-                swapped_crop_bgr = cv2.cvtColor(out_rgb, cv2.COLOR_RGB2BGR)
+                    swapped_crop_bgr, learned_mask_full = self._run_single_pass(
+                        session, aligned_bgr, source_tensor
+                    )
 
-                # Apply identity_weight blending inside 256x256 space if < 1.0
+                # Apply identity_weight blending inside boosted space if < 1.0
                 if identity_weight < 1.0:
                     w = float(np.clip(identity_weight, 0.0, 1.0))
                     swapped_crop_bgr = cv2.addWeighted(swapped_crop_bgr, w, aligned_bgr, 1.0 - w, 0)
 
-                # 6. Inverse affine warp back into full canvas using HyperSwap's learned mask + soft border
+                # 3. Inverse affine warp back into full canvas using learned mask + soft border
                 h_img, w_img = full_image.shape[:2]
                 IM = cv2.invertAffineTransform(M)
                 warped_face = cv2.warpAffine(
                     swapped_crop_bgr, IM, (w_img, h_img), borderMode=cv2.BORDER_REPLICATE
                 )
 
-                crop_mask = np.zeros((self._crop_size, self._crop_size), dtype=np.float32)
-                pad = max(8, self._crop_size // 16)
+                crop_mask = np.zeros((boost_size, boost_size), dtype=np.float32)
+                pad = max(8, boost_size // 16)
                 crop_mask[pad:-pad, pad:-pad] = 1.0
                 crop_mask = cv2.GaussianBlur(crop_mask, (21, 21), 8)
 
-                if learned_mask is not None:
-                    lm = np.squeeze(learned_mask).astype(np.float32)
-                    if lm.shape == (self._crop_size, self._crop_size):
-                        if float(np.min(lm)) < -0.1:
-                            lm = lm * 0.5 + 0.5
-                        lm = np.clip(lm, 0.0, 1.0)
-                        if float(np.max(lm)) > 0.2:
-                            crop_mask = crop_mask * lm
+                if learned_mask_full is not None and float(np.max(learned_mask_full)) > 0.2:
+                    crop_mask = crop_mask * learned_mask_full
 
                 warped_mask = np.clip(cv2.warpAffine(crop_mask, IM, (w_img, h_img)), 0.0, 1.0)
                 warped_mask_3c = np.dstack([warped_mask] * 3)
