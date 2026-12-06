@@ -66,6 +66,7 @@ class ExecuteFaceSynthesisUseCase:
         params: Optional[RenderParams] = None,
         progress_callback: Optional[Callable[[str, float], None]] = None,
         custom_exclusion_mask: Optional[np.ndarray] = None,
+        aligned_post_refiner: Optional[Callable[[np.ndarray], tuple]] = None,
     ) -> RenderJob:
         """Executes the dual synthesis pipeline asynchronously."""
         if params is None:
@@ -198,6 +199,13 @@ class ExecuteFaceSynthesisUseCase:
                 enhanced_aligned = self.face_enhancer.enhance_face(
                     aligned_swapped, fidelity=params.codeformer_fidelity
                 )
+
+                flux_lora_used = False
+                if aligned_post_refiner is not None:
+                    _report_progress("FLUX_LORA_REFINEMENT", 0.78)
+                    refined_512, flux_lora_used = aligned_post_refiner(enhanced_aligned)
+                    if refined_512 is not None and refined_512.shape == enhanced_aligned.shape:
+                        enhanced_aligned = refined_512
 
             # 7. Step 5: BiSeNet Semantic Masking, Wavelet Color/Texture Transfer & Inverse Warp
             _report_progress("OCCLUSION_MASKING", 0.88)
@@ -353,6 +361,7 @@ class ExecuteFaceSynthesisUseCase:
                 "extreme_angle_refined": extreme_angle_refined,
                 "expression_restored": expression_restored,
                 "xseg_applied": xseg_applied,
+                "flux_lora_used": flux_lora_used,
                 "faces_detected": faces_detected,
                 "target_face_index": params.target_face_index,
                 "render_time_ms": int((time.time() - t_start) * 1000),

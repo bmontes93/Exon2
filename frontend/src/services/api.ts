@@ -253,6 +253,65 @@ export const api = {
     return res.data;
   },
 
+  executeFluxRender: async (
+    subjectId: string,
+    targetFile: File,
+    params: {
+      engine?: "sdxl_lora" | "flux";
+      identity_weight: number;
+      wavelet_high_pass: number;
+      codeformer_fidelity: number;
+      occlusion_masking: boolean;
+      source_quadrant?: string | null;
+      expression_restore_factor?: number;
+      target_face_index?: number;
+      flux_denoise?: number;
+      lora_scale?: number;
+      flux_steps?: number;
+      client_job_id?: string;
+      custom_mask_blob?: Blob | null;
+    }
+  ): Promise<RenderJobResult> => {
+    const formData = new FormData();
+    formData.append("subject_id", subjectId);
+    formData.append("engine", params.engine || "sdxl_lora");
+    formData.append("identity_weight", params.identity_weight.toString());
+    formData.append("wavelet_high_pass", params.wavelet_high_pass.toString());
+    formData.append("codeformer_fidelity", params.codeformer_fidelity.toString());
+    formData.append("occlusion_masking", params.occlusion_masking.toString());
+    if (params.source_quadrant) {
+      formData.append("source_quadrant", params.source_quadrant);
+    }
+    if (params.expression_restore_factor !== undefined) {
+      formData.append("expression_restore_factor", params.expression_restore_factor.toString());
+    }
+    if (params.target_face_index !== undefined) {
+      formData.append("target_face_index", params.target_face_index.toString());
+    }
+    if (params.flux_denoise !== undefined) {
+      formData.append("flux_denoise", params.flux_denoise.toString());
+    }
+    if (params.lora_scale !== undefined) {
+      formData.append("lora_scale", params.lora_scale.toString());
+    }
+    if (params.flux_steps !== undefined) {
+      formData.append("flux_steps", params.flux_steps.toString());
+    }
+    if (params.client_job_id) {
+      formData.append("client_job_id", params.client_job_id);
+    }
+    if (params.custom_mask_blob) {
+      formData.append("custom_mask_image", params.custom_mask_blob, "custom_mask.png");
+    }
+    formData.append("target_image", targetFile);
+
+    const res = await apiClient.post<RenderJobResult>("/render/flux", formData, {
+      headers: { "Content-Type": "multipart/form-data" },
+      timeout: 300000,
+    });
+    return res.data;
+  },
+
   getJobStatus: async (jobId: string): Promise<RenderJobResult> => {
     const res = await apiClient.get<RenderJobResult>(`/render/job/${jobId}`);
     return res.data;

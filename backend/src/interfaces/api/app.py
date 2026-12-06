@@ -29,6 +29,8 @@ from src.infrastructure.adapters.codeformer_enhancer import CodeFormerEnhancerAd
 from src.infrastructure.adapters.instantid_refiner import InstantIDExtremeAngleRefiner
 from src.infrastructure.adapters.xseg_occluder import XSegOccluderAdapter
 from src.infrastructure.adapters.live_portrait_restorer import LivePortraitExpressionRestorer
+from src.infrastructure.ai.flux_lora_refiner import FluxLoraRefinerAdapter
+from src.infrastructure.ai.sdxl_lora_refiner import SdxlLoraRefinerAdapter
 from src.interfaces.api.sse_manager import SSEManager
 from src.interfaces.api.routers.system_router import router as system_router
 from src.interfaces.api.routers.dataset_router import router as dataset_router
@@ -51,6 +53,8 @@ class ServiceContainer:
     extreme_angle_refiner: InstantIDExtremeAngleRefiner
     xseg_occluder: XSegOccluderAdapter
     expression_restorer: LivePortraitExpressionRestorer
+    flux_refiner: FluxLoraRefinerAdapter
+    sdxl_lora_refiner: SdxlLoraRefinerAdapter
     sse_manager: SSEManager
 
 
@@ -83,6 +87,14 @@ def create_app(
     extreme_refiner = InstantIDExtremeAngleRefiner(model_cache_dir=models_dir)
     xseg_occluder = XSegOccluderAdapter(model_cache_dir=models_dir)
     expression_restorer = LivePortraitExpressionRestorer(model_cache_dir=models_dir)
+    flux_refiner = FluxLoraRefinerAdapter(
+        model_dir=str(Path(models_dir) / "diffusion" / "flux1-dev-nf4"),
+        loras_root=str(Path(models_dir) / "loras"),
+    )
+    sdxl_lora_refiner = SdxlLoraRefinerAdapter(
+        model_dir=str(Path(models_dir) / "diffusion" / "sdxl-base-1.0"),
+        loras_root=str(Path(models_dir) / "loras"),
+    )
     sse = SSEManager()
 
     app.state.container = ServiceContainer(
@@ -99,6 +111,8 @@ def create_app(
         extreme_angle_refiner=extreme_refiner,
         xseg_occluder=xseg_occluder,
         expression_restorer=expression_restorer,
+        flux_refiner=flux_refiner,
+        sdxl_lora_refiner=sdxl_lora_refiner,
         sse_manager=sse,
     )
 

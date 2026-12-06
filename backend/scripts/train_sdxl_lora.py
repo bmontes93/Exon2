@@ -32,9 +32,9 @@ DATASET_DIR = Path("D:/EXON2/datasets/masiel_sdxl_lora")
 OUTPUT_DIR = Path("D:/EXON2/models/loras/masiel_sdxl_lora")
 
 IMAGE_SIZE = 768
-LORA_RANK = 16
-LORA_ALPHA = 16
-TOTAL_STEPS = 420
+LORA_RANK = 24
+LORA_ALPHA = 24
+TOTAL_STEPS = 1000
 GRAD_ACCUM = 2
 LEARNING_RATE = 1e-4
 SNR_GAMMA = 5.0
@@ -221,12 +221,23 @@ def main():
             scaler.update()
             optimizer.zero_grad(set_to_none=True)
 
-        if step % 30 == 0 or step == TOTAL_STEPS:
-            avg_loss = running_loss / 30.0 if step % 30 == 0 else running_loss / max(1, step % 30)
+        if step % 50 == 0 or step == TOTAL_STEPS:
+            avg_loss = running_loss / 50.0 if step % 50 == 0 else running_loss / max(1, step % 50)
             elapsed = time.time() - t0
             vram_gb = torch.cuda.max_memory_allocated() / 1e9
             print(f"    Step {step:4d}/{TOTAL_STEPS} | Loss: {avg_loss:.4f} | Elapsed: {elapsed:5.1f}s | Peak VRAM: {vram_gb:.2f} GB", flush=True)
             running_loss = 0.0
+
+        if step == 500:
+            OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+            raw_mid = convert_state_dict_to_diffusers(get_peft_model_state_dict(unet))
+            mid_state = {k.replace("base_model.model.", ""): v for k, v in raw_mid.items()}
+            StableDiffusionXLPipeline.save_lora_weights(
+                save_directory=str(OUTPUT_DIR),
+                unet_lora_layers=mid_state,
+                safe_serialization=True,
+            )
+            print(f"    [Checkpoint 500] Guardado intermedio en {OUTPUT_DIR}", flush=True)
 
     # Export in standard Diffusers LoRA safetensors format (strip PEFT base_model.model. wrapper)
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
