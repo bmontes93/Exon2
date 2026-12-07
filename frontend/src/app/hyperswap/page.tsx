@@ -46,7 +46,7 @@ export default function HyperSwapPage() {
   const [activeTab, setActiveTab] = useState<"split" | "mask">("split");
   const [detectedFaces, setDetectedFaces] = useState<DetectedFace[]>([]);
   const [targetFaceIndex, setTargetFaceIndex] = useState<number>(0);
-  const [expressionRestore, setExpressionRestore] = useState<number>(0.75);
+  const [expressionRestore, setExpressionRestore] = useState<number>(0.0);
   const [isDraggingTarget, setIsDraggingTarget] = useState<boolean>(false);
   const [isDraggingViewport, setIsDraggingViewport] = useState<boolean>(false);
   const [showProControls, setShowProControls] = useState<boolean>(false);
@@ -59,8 +59,8 @@ export default function HyperSwapPage() {
 
   const [params, setParams] = useState({
     identityWeight: 1.0,
-    waveletHighPass: 0.9,
-    codeformerFidelity: 0.78,
+    waveletHighPass: 0.0,
+    codeformerFidelity: 0.88,
     occlusionMasking: true,
     sourceQuadrant: "",
   });
@@ -302,7 +302,7 @@ export default function HyperSwapPage() {
           <BrutalCard accent="lime" className="space-y-2">
             <BrutalSlider
               label="Copiado de Gesto / Boca (LivePortrait)"
-              description="Reproduce el gesto exacto de labios, sonrisa y mirada del destino"
+              description="0.0 = máximo parecido puro; súbelo a 0.50-0.80 solo para copiar sonrisas o pucheros fuertes"
               value={expressionRestore}
               min={0.0}
               max={1.0}

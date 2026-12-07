@@ -114,12 +114,12 @@ class IdentityProfile:
         raise DomainValidationError(f"No embeddings available for subject {self.subject_id}")
 
     def get_interpolated_embedding(
-        self, target_pose: HeadPose3D, sigma_deg: float = 22.0
+        self, target_pose: HeadPose3D, sigma_deg: float = 16.0, top_k: int = 12
     ) -> List[float]:
         """
-        Computes a smooth, unit-normalized identity embedding interpolated for the exact
-        (yaw, pitch) of the target face using Gaussian angular kernel weighting.
-        Uses exact pose_samples if available, otherwise interpolates across quadrant centroids.
+        Computes a sharp, unit-normalized identity embedding interpolated for the exact
+        (yaw, pitch) of the target face using the top-K closest & sharpest pose samples.
+        Selecting only the top-K samples prevents averaging 200+ mixed photos into a generic face.
         """
         import math
         import numpy as np
@@ -139,13 +139,19 @@ class IdentityProfile:
             return candidates[0][2]
 
         inv_two_sigma2 = 1.0 / (2.0 * (sigma_deg ** 2))
+        scored: List[Tuple[float, List[float]]] = []
+        for sy, sp, vec, q_weight in candidates:
+            dist2 = (target_pose.yaw - sy) ** 2 + (target_pose.pitch - sp) ** 2
+            ang_w = math.exp(-dist2 * inv_two_sigma2) * (q_weight ** 1.5)
+            scored.append((ang_w, vec))
+
+        # Keep only the top-K sharpest & closest-angle samples for maximum identity punch
+        scored.sort(key=lambda item: item[0], reverse=True)
+        selected = scored[: max(1, min(top_k, len(scored)))]
+
         weighted_sum = np.zeros(len(candidates[0][2]), dtype=np.float64)
         total_w = 0.0
-
-        for sy, sp, vec, q_weight in candidates:
-            # Angular distance in (yaw, pitch) space
-            dist2 = (target_pose.yaw - sy) ** 2 + (target_pose.pitch - sp) ** 2
-            ang_w = math.exp(-dist2 * inv_two_sigma2) * q_weight
+        for ang_w, vec in selected:
             weighted_sum += np.asarray(vec, dtype=np.float64) * ang_w
             total_w += ang_w
 

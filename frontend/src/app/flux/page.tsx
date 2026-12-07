@@ -47,10 +47,10 @@ export default function FluxLoraPage() {
   const [detectedFaces, setDetectedFaces] = useState<DetectedFace[]>([]);
   const [targetFaceIndex, setTargetFaceIndex] = useState<number>(0);
   const [engine, setEngine] = useState<"sdxl_lora" | "flux">("sdxl_lora");
-  const [expressionRestore, setExpressionRestore] = useState<number>(0.75);
-  const [fluxDenoise, setFluxDenoise] = useState<number>(0.26);
+  const [expressionRestore, setExpressionRestore] = useState<number>(0.0);
+  const [fluxDenoise, setFluxDenoise] = useState<number>(0.30);
   const [loraScale, setLoraScale] = useState<number>(0.90);
-  const [fluxSteps, setFluxSteps] = useState<number>(20);
+  const [fluxSteps, setFluxSteps] = useState<number>(22);
   const [isDraggingTarget, setIsDraggingTarget] = useState<boolean>(false);
   const [isDraggingViewport, setIsDraggingViewport] = useState<boolean>(false);
   const [showProControls, setShowProControls] = useState<boolean>(false);
@@ -63,8 +63,8 @@ export default function FluxLoraPage() {
 
   const [params, setParams] = useState({
     identityWeight: 1.0,
-    waveletHighPass: 0.9,
-    codeformerFidelity: 0.78,
+    waveletHighPass: 0.0,
+    codeformerFidelity: 0.88,
     occlusionMasking: true,
     sourceQuadrant: "",
   });

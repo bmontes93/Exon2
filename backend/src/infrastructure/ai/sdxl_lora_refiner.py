@@ -26,12 +26,14 @@ class SdxlLoraRefinerAdapter:
         loras_root: str = r"D:\EXON2\models\loras",
     ):
         self._model_dir = Path(model_dir)
+        self._realvis_ckpt = self._model_dir.parent / "RealVisXL_V5.0" / "RealVisXL_V5.0_fp16.safetensors"
+        self._fp16_vae_dir = self._model_dir.parent / "sdxl-vae-fp16-fix"
         self._loras_root = Path(loras_root)
         self._pipe = None
         self._loaded_lora_subject: Optional[str] = None
 
     def is_available(self) -> bool:
-        return (self._model_dir / "model_index.json").exists()
+        return self._realvis_ckpt.exists() or (self._model_dir / "model_index.json").exists()
 
     def get_lora_path(self, subject_id: str) -> Optional[Path]:
         cand = self._loras_root / f"{subject_id}_sdxl_lora"
@@ -41,21 +43,47 @@ class SdxlLoraRefinerAdapter:
 
     def _ensure_pipeline(self, subject_id: str) -> None:
         import torch
-        from diffusers import EulerAncestralDiscreteScheduler, StableDiffusionXLImg2ImgPipeline
+        from diffusers import (
+            AutoencoderKL,
+            DPMSolverMultistepScheduler,
+            EulerAncestralDiscreteScheduler,
+            StableDiffusionXLImg2ImgPipeline,
+        )
 
         os.environ.setdefault("HF_HOME", r"D:\EXON2\models\huggingface")
 
         if self._pipe is None:
             if not self.is_available():
-                raise RuntimeError(f"SDXL Base 1.0 weights not found at {self._model_dir}.")
-            logger.info("Loading SDXL Base 1.0 Img2Img pipeline for local LoRA refinement...")
-            pipe = StableDiffusionXLImg2ImgPipeline.from_pretrained(
-                str(self._model_dir),
-                torch_dtype=torch.float16,
-                use_safetensors=True,
-                variant="fp16" if (self._model_dir / "unet" / "diffusion_pytorch_model.fp16.safetensors").exists() else None,
-            )
-            pipe.scheduler = EulerAncestralDiscreteScheduler.from_config(pipe.scheduler.config)
+                raise RuntimeError(f"SDXL checkpoint not found at {self._realvis_ckpt} or {self._model_dir}.")
+
+            vae = None
+            if (self._fp16_vae_dir / "config.json").exists():
+                vae = AutoencoderKL.from_pretrained(str(self._fp16_vae_dir), torch_dtype=torch.float16)
+
+            if self._realvis_ckpt.exists():
+                logger.info("Loading RealVisXL V5.0 (fp16) + fp16-fix VAE for photorealistic LoRA refinement...")
+                pipe = StableDiffusionXLImg2ImgPipeline.from_single_file(
+                    str(self._realvis_ckpt),
+                    vae=vae,
+                    torch_dtype=torch.float16,
+                    use_safetensors=True,
+                )
+                pipe.scheduler = DPMSolverMultistepScheduler.from_config(
+                    pipe.scheduler.config,
+                    use_karras_sigmas=True,
+                    algorithm_type="sde-dpmsolver++",
+                )
+            else:
+                logger.info("Loading SDXL Base 1.0 Img2Img pipeline for local LoRA refinement...")
+                pipe = StableDiffusionXLImg2ImgPipeline.from_pretrained(
+                    str(self._model_dir),
+                    vae=vae,
+                    torch_dtype=torch.float16,
+                    use_safetensors=True,
+                    variant="fp16" if (self._model_dir / "unet" / "diffusion_pytorch_model.fp16.safetensors").exists() else None,
+                )
+                pipe.scheduler = EulerAncestralDiscreteScheduler.from_config(pipe.scheduler.config)
+
             pipe.enable_model_cpu_offload()
             if hasattr(pipe, "vae") and pipe.vae is not None:
                 if hasattr(pipe.vae, "enable_slicing"):
@@ -110,12 +138,12 @@ class SdxlLoraRefinerAdapter:
 
         trigger = "ohwx woman" if lora_applied else "woman"
         prompt = (
-            f"photorealistic close-up portrait of {trigger}, authentic natural skin pores, "
-            "soft natural lighting, detailed eyes and lips, sharp focus, candid photography"
+            f"raw unedited candid close-up photograph of {trigger}, visible natural skin pores, "
+            "subtle skin texture and imperfections, soft natural light, 50mm lens, authentic DSLR photo"
         )
         negative_prompt = (
-            "cartoon, anime, 3d render, cgi, plastic skin, airbrushed, blurry, low quality, "
-            "deformed eyes, distorted mouth, oversaturated, heavy makeup"
+            "smooth skin, plastic, waxy, airbrushed, flawless skin, glossy, beauty filter, "
+            "cartoon, anime, 3d render, cgi, blurry, deformed eyes, distorted mouth, oversaturated, heavy makeup"
         )
 
         strength = float(np.clip(denoise_strength, 0.18, 0.65))
