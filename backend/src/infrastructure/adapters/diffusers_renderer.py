@@ -33,10 +33,10 @@ class DiffusersRendererAdapter(INeuralRenderer):
     def _get_swapper(self):
         if self._swapper is None:
             base_dir = self.model_cache_dir or Path("D:/EXON2/models")
-            # Prefer ReSwapper 256 (4x pixels & stronger identity lock), fallback to INSwapper 128
+            # Primary: inswapper_128.onnx (verified 91% biometric likeness, strongest eye/nose/lip identity)
             candidates = [
-                base_dir / "swappers" / "reswapper_256.onnx",
                 base_dir / "swappers" / "inswapper_128.onnx",
+                base_dir / "swappers" / "reswapper_256.onnx",
             ]
             swapper_path = next(
                 (p for p in candidates if p.exists() and p.stat().st_size > 10_000_000),

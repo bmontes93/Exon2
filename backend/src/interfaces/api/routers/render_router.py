@@ -422,7 +422,7 @@ async def execute_flux_render(
         metadata_repo=container.metadata_repo,
         face_detector=container.face_detector,
         identity_extractor=container.identity_extractor,
-        neural_renderer=container.hyperswap_renderer,
+        neural_renderer=container.neural_renderer,
         face_parser=container.face_parser,
         image_blender=container.image_blender,
         face_enhancer=container.face_enhancer,
