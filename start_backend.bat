@@ -12,9 +12,9 @@ for /f "tokens=5" %%a in ('netstat -aon ^| findstr :8000 ^| findstr LISTENING') 
     taskkill /F /PID %%a >nul 2>&1
 )
 
-cd /d "d:\EXON2\backend"
+cd /d "%~dp0backend"
 echo [*] Directorio de Trabajo: %CD%
-echo [*] Directorio de Modelos: D:\EXON2\models
+echo [*] Directorio de Modelos: %~dp0models
 echo [*] Endpoint API         : http://127.0.0.1:8000
 echo [*] Documentacion Swagger: http://127.0.0.1:8000/docs
 echo.

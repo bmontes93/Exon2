@@ -44,7 +44,7 @@ class InstantIDExtremeAngleRefiner:
 
     def __init__(
         self,
-        model_cache_dir: Optional[str] = "D:/EXON2/models",
+        model_cache_dir: Optional[str] = None,
         yaw_threshold: float = 65.0,
         pitch_threshold: float = 35.0,
     ):

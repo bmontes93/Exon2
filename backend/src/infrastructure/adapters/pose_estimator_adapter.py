@@ -39,7 +39,7 @@ class PoseEstimatorAdapter(IFaceDetector):
 
     def __init__(
         self,
-        model_cache_dir: Optional[str] = "D:/EXON2/models",
+        model_cache_dir: Optional[str] = None,
         strict_detection: bool = False,
     ):
         self.model_cache_dir = Path(model_cache_dir) if model_cache_dir else None
@@ -47,14 +47,14 @@ class PoseEstimatorAdapter(IFaceDetector):
         self._analyser = None
 
     def _get_analyser(self):
-        if self._analyser is None:
+        if self._analyser is None and self.model_cache_dir is not None:
             try:
                 try:
                     import torch  # Ensure CUDA/cuDNN DLLs are loaded for ONNX Runtime GPU
                 except ImportError:
                     pass
                 from insightface.app import FaceAnalysis
-                root_dir = str(self.model_cache_dir) if self.model_cache_dir else "D:/EXON2/models"
+                root_dir = str(self.model_cache_dir)
                 app = FaceAnalysis(
                     name="buffalo_l",
                     root=root_dir,

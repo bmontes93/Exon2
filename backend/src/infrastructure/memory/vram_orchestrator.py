@@ -2,6 +2,7 @@
 import asyncio
 import gc
 import logging
+import threading
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from typing import AsyncGenerator, Optional
@@ -29,7 +30,8 @@ class VRAMOrchestrator:
     def __init__(self, max_vram_mb: int = 8192, safe_threshold_mb: int = 7168):
         self.max_vram_mb = max_vram_mb
         self.safe_threshold_mb = safe_threshold_mb
-        self._lock = asyncio.Lock()
+        # Thread-safe lock so acquire_slot works both in the main loop and worker threads.
+        self._sync_lock = threading.Lock()
         self.current_active_stage: Optional[str] = None
 
     def _get_allocated_cuda_mb(self) -> float:
@@ -90,7 +92,8 @@ class VRAMOrchestrator:
         Asynchronously acquires the exclusive execution slot for a pipeline stage.
         Verifies that estimated memory will not exceed the safe threshold.
         """
-        async with self._lock:
+        await asyncio.to_thread(self._sync_lock.acquire)
+        try:
             # Check current VRAM baseline
             current_allocated = self._get_allocated_cuda_mb()
             if current_allocated + estimated_mb > self.safe_threshold_mb:
@@ -109,3 +112,5 @@ class VRAMOrchestrator:
                 logger.info(f"[VRAMOrchestrator] Releasing stage '{stage_name}' and clearing cache")
                 self.clean_cache()
                 self.current_active_stage = None
+        finally:
+            self._sync_lock.release()

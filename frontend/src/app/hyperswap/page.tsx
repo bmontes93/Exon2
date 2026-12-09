@@ -24,15 +24,14 @@ import {
 } from "lucide-react";
 
 const STEP_LABELS: Record<string, string> = {
-  DETECTING_FACE: "Detectando rostro y pose 3D...",
-  ESTIMATING_POSE: "Analizando ángulos 3D (Yaw/Pitch/Roll)...",
-  ROUTING_IDENTITY: "Interpolando identidad 3D continua...",
-  SYNTHESIZING_SWAP: "Ejecutando HyperSwap 1C (256×256 CUDA)...",
-  INSTANTID_EXTREME_ANGLE: "Refinando ángulo extremo con InstantID + LoRA...",
-  ENHANCING_FACE: "Restaurando textura HD con GPEN-512...",
-  RESTORING_EXPRESSION: "Copiando gesto de boca y mirada (LivePortrait)...",
-  PARSING_OCCLUSION: "Protegiendo pelo y objetos (BiSeNet + XSeg)...",
-  WAVELET_BLENDING: "Fusionando color CIELAB y frecuencias Wavelet...",
+  "3D_DETECTION": "Detectando rostro y pose 3D...",
+  IDENTITY_MATCHING: "Interpolando identidad 3D continua...",
+  DIFFUSION_SYNTHESIS: "Ejecutando HyperSwap 1C (256×256 CUDA)...",
+  CANONICAL_ALIGNMENT: "Alineando rostro en espacio canónico Umeyama...",
+  EXTREME_ANGLE_3D_REFINEMENT: "Refinando ángulo extremo con InstantID + LoRA...",
+  EXPRESSION_RESTORE: "Copiando gesto de boca y mirada (LivePortrait)...",
+  FACE_RESTORATION: "Restaurando textura HD con GPEN-512...",
+  OCCLUSION_MASKING: "Protegiendo pelo, oclusiones y fusionando color CIELAB...",
   COMPLETED: "Síntesis HyperSwap 256 Finalizada",
   FAILED: "Error en síntesis",
 };

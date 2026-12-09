@@ -9,6 +9,8 @@ import cv2
 import numpy as np
 from PIL import Image
 
+from src.infrastructure.config import get_models_dir
+
 logger = logging.getLogger(__name__)
 
 
@@ -24,11 +26,12 @@ class FluxLoraRefinerAdapter:
 
     def __init__(
         self,
-        model_dir: str = r"D:\EXON2\models\diffusion\flux1-dev-nf4",
-        loras_root: str = r"D:\EXON2\models\loras",
+        model_dir: Optional[str] = None,
+        loras_root: Optional[str] = None,
     ):
-        self._model_dir = Path(model_dir)
-        self._loras_root = Path(loras_root)
+        models_root = get_models_dir()
+        self._model_dir = Path(model_dir) if model_dir else (models_root / "diffusion" / "flux1-dev-nf4")
+        self._loras_root = Path(loras_root) if loras_root else (models_root / "loras")
         self._pipe = None
         self._loaded_lora_subject: Optional[str] = None
 
@@ -47,7 +50,7 @@ class FluxLoraRefinerAdapter:
         import torch
         from diffusers import FluxInpaintPipeline
 
-        os.environ.setdefault("HF_HOME", r"D:\EXON2\models\huggingface")
+        os.environ.setdefault("HF_HOME", str(get_models_dir() / "huggingface"))
 
         if self._pipe is None:
             if not self.is_available():

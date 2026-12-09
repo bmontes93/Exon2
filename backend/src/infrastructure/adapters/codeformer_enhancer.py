@@ -12,7 +12,7 @@ class CodeFormerEnhancerAdapter(IFaceEnhancer):
     Implements face super-resolution & restoration using GPEN / CodeFormer ONNX.
     """
 
-    def __init__(self, model_cache_dir: Optional[str] = "D:/EXON2/models"):
+    def __init__(self, model_cache_dir: Optional[str] = None):
         self.model_cache_dir = Path(model_cache_dir) if model_cache_dir else None
         self._gpen_1024_session = None
         self._gpen_512_session = None

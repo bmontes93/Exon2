@@ -13,7 +13,7 @@ class InsightFaceAdapter(IIdentityExtractor):
 
     def __init__(
         self,
-        model_path: Optional[str] = "D:/EXON2/models",
+        model_path: Optional[str] = None,
         shared_detector=None,
     ):
         self.model_path = model_path
@@ -25,10 +25,10 @@ class InsightFaceAdapter(IIdentityExtractor):
             shared = self._shared_detector.get_shared_analyser()
             if shared is not None:
                 return shared
-        if self._analyser is None:
+        if self._analyser is None and self.model_path:
             try:
                 from insightface.app import FaceAnalysis
-                root_dir = str(self.model_path) if self.model_path else "D:/EXON2/models"
+                root_dir = str(self.model_path)
                 app = FaceAnalysis(
                     name="buffalo_l",
                     root=root_dir,

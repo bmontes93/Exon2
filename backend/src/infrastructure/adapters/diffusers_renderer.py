@@ -26,13 +26,13 @@ class DiffusersRendererAdapter(INeuralRenderer):
     Executes deep neural face swapping using InsightFace INSwapper + Umeyama 5-point alignment.
     """
 
-    def __init__(self, model_cache_dir: Optional[str] = "D:/EXON2/models"):
+    def __init__(self, model_cache_dir: Optional[str] = None):
         self.model_cache_dir = Path(model_cache_dir) if model_cache_dir else None
         self._swapper = None
 
     def _get_swapper(self):
-        if self._swapper is None:
-            base_dir = self.model_cache_dir or Path("D:/EXON2/models")
+        if self._swapper is None and self.model_cache_dir is not None:
+            base_dir = self.model_cache_dir
             # Primary: inswapper_128.onnx (verified 91% biometric likeness, strongest eye/nose/lip identity)
             candidates = [
                 base_dir / "swappers" / "inswapper_128.onnx",

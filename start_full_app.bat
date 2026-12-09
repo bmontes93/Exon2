@@ -17,14 +17,14 @@ for /f "tokens=5" %%a in ('netstat -aon ^| findstr :3000 ^| findstr LISTENING') 
 
 :: 2. Iniciar Backend FastAPI en ventana independiente
 echo [*] Levantando Backend (FastAPI :8000)...
-start "EXON-FACE BACKEND (:8000)" cmd /k "cd /d d:\EXON2\backend && python -m uvicorn src.interfaces.api.app:create_app --factory --host 127.0.0.1 --port 8000"
+start "EXON-FACE BACKEND (:8000)" cmd /k "cd /d %~dp0backend && .venv_cuda\Scripts\python.exe -m uvicorn src.interfaces.api.app:create_app --factory --host 127.0.0.1 --port 8000"
 
 :: 3. Esperar 3 segundos para inicialización de API
 timeout /t 3 /nobreak >nul
 
 :: 4. Iniciar Frontend Next.js en ventana independiente
 echo [*] Levantando Frontend (Next.js :3000)...
-start "EXON-FACE FRONTEND (:3000)" cmd /k "cd /d d:\EXON2\frontend && npm run dev"
+start "EXON-FACE FRONTEND (:3000)" cmd /k "cd /d %~dp0frontend && npm run dev"
 
 :: 5. Esperar y abrir navegador
 timeout /t 4 /nobreak >nul

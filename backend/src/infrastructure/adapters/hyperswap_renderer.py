@@ -27,7 +27,7 @@ class HyperSwapRendererAdapter(INeuralRenderer):
     Studio Dual remains untouched.
     """
 
-    def __init__(self, model_cache_dir: Optional[str] = "D:/EXON2/models"):
+    def __init__(self, model_cache_dir: Optional[str] = None):
         self.model_cache_dir = Path(model_cache_dir) if model_cache_dir else None
         self._session = None
         self._source_input_name = "source"

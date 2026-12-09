@@ -24,15 +24,14 @@ import {
 } from "lucide-react";
 
 const STEP_LABELS: Record<string, string> = {
-  DETECTING_FACE: "Pasada 1: Detectando rostro y pose 3D...",
-  ESTIMATING_POSE: "Pasada 1: Analizando ángulos 3D...",
-  ROUTING_IDENTITY: "Pasada 1: Interpolando identidad 3D...",
-  SYNTHESIZING_SWAP: "Pasada 1: Alineando con HyperSwap 256...",
-  ENHANCING_FACE: "Pasada 1: Restauración base GPEN-512...",
-  RESTORING_EXPRESSION: "Pasada 1: Copiando gesto de boca (LivePortrait)...",
-  FLUX_LORA_REFINEMENT: "Pasada 2: Refinando identidad real con SDXL + LoRA...",
-  PARSING_OCCLUSION: "Protegiendo pelo, manos y máscara (BiSeNet + XSeg)...",
-  WAVELET_BLENDING: "Fusionando color CIELAB y frecuencias Wavelet...",
+  "3D_DETECTION": "Pasada 1: Detectando rostro y pose 3D...",
+  IDENTITY_MATCHING: "Pasada 1: Interpolando identidad 3D...",
+  DIFFUSION_SYNTHESIS: "Pasada 1: Sintetizando rostro base...",
+  CANONICAL_ALIGNMENT: "Pasada 1: Alineando espacio canónico 512×512...",
+  EXPRESSION_RESTORE: "Pasada 1: Copiando gesto de boca (LivePortrait)...",
+  FACE_RESTORATION: "Pasada 1: Restauración base GPEN-512...",
+  FLUX_LORA_REFINEMENT: "Pasada 2: Refinando identidad real con SDXL/FLUX + LoRA...",
+  OCCLUSION_MASKING: "Protegiendo pelo, manos y fusionando color CIELAB...",
   COMPLETED: "Síntesis Ultra LoRA Finalizada",
   FAILED: "Error en síntesis",
 };

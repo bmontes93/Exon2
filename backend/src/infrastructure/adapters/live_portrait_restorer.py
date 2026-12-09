@@ -94,7 +94,7 @@ class LivePortraitExpressionRestorer:
     the original target photo onto the swapped face while preserving the source identity.
     """
 
-    def __init__(self, model_cache_dir: Optional[str] = "D:/EXON2/models"):
+    def __init__(self, model_cache_dir: Optional[str] = None):
         self.model_cache_dir = Path(model_cache_dir) if model_cache_dir else None
         self._feat_sess = None
         self._motion_sess = None

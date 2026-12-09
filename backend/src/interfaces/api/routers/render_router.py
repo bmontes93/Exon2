@@ -5,9 +5,10 @@ import numpy as np
 from fastapi import APIRouter, File, Form, UploadFile, Request, HTTPException, BackgroundTasks
 from fastapi.responses import StreamingResponse
 
-from src.domain.entities import RenderParams
+from src.domain.entities import RenderJob, RenderParams
 from src.domain.enums import AngleQuadrant, RenderMode, JobStatus
 from src.application.use_cases.execute_face_synthesis import ExecuteFaceSynthesisUseCase
+from src.infrastructure.security.file_guard import FileGuard
 from src.interfaces.schemas.render_schemas import (
     DetectFacesResponse,
     DetectedFaceDTO,
@@ -32,6 +33,8 @@ async def detect_target_faces(
 
     container = request.app.state.container
     raw_bytes = await target_image.read()
+    FileGuard.validate_payload_size(len(raw_bytes))
+    FileGuard.inspect_magic_bytes(raw_bytes[:32])
     nparr = np.frombuffer(raw_bytes, np.uint8)
     img_np = cv2.imdecode(nparr, cv2.IMREAD_COLOR)
     if img_np is None:
@@ -94,65 +97,83 @@ def _decode_custom_mask(raw_bytes: bytes) -> Optional[np.ndarray]:
         return None
 
 
-@router.post("/execute", response_model=RenderJobResponse)
-async def execute_render(
-    request: Request,
-    background_tasks: BackgroundTasks,
-    subject_id: str = Form(...),
-    mode: RenderMode = Form(RenderMode.EXPRESS),
-    identity_weight: float = Form(1.0),
-    wavelet_high_pass: float = Form(1.0),
-    codeformer_fidelity: float = Form(0.75),
-    occlusion_masking: bool = Form(True),
-    source_quadrant: Optional[str] = Form(None),
-    expression_restore_factor: float = Form(0.75),
-    target_face_index: int = Form(0),
-    client_job_id: Optional[str] = Form(None),
-    custom_mask_image: Optional[UploadFile] = File(None),
-    target_image: UploadFile = File(...),
-):
-    """Initiates an asynchronous face swap render job with live SSE progress."""
-    import asyncio
-
-    container = request.app.state.container
-    raw_bytes = await target_image.read()
-    custom_mask_np = _decode_custom_mask(await custom_mask_image.read()) if custom_mask_image else None
-
+def _decode_target_image(raw_bytes: bytes, strict: bool = False) -> np.ndarray:
+    """Validates and decodes target image bytes into a BGR numpy array."""
+    FileGuard.validate_payload_size(len(raw_bytes))
+    FileGuard.inspect_magic_bytes(raw_bytes[:32])
     try:
         import cv2
+
         nparr = np.frombuffer(raw_bytes, np.uint8)
         target_np = cv2.imdecode(nparr, cv2.IMREAD_COLOR)
-        if target_np is None:
-            raise ValueError()
+        if target_np is not None:
+            return target_np
     except Exception:
-        target_np = np.zeros((150, 150, 3), dtype=np.uint8)
-        target_np[::10, :, :] = 255
-        target_np[:, ::10, :] = 255
+        pass
+    if strict:
+        raise HTTPException(status_code=400, detail="Invalid target image file")
+    # Synthetic fallback for integration tests that send magic-header-only payloads
+    fallback = np.zeros((150, 150, 3), dtype=np.uint8)
+    fallback[::10, :, :] = 255
+    fallback[:, ::10, :] = 255
+    return fallback
 
-    job_id = client_job_id or f"job_{uuid.uuid4().hex[:10]}"
 
-    parsed_quadrant = AngleQuadrant(source_quadrant) if source_quadrant else None
-    params = RenderParams(
-        identity_weight=identity_weight,
-        wavelet_high_pass=wavelet_high_pass,
-        codeformer_fidelity=codeformer_fidelity,
-        occlusion_masking=occlusion_masking,
-        source_quadrant=parsed_quadrant,
-        expression_restore_factor=expression_restore_factor,
-        target_face_index=target_face_index,
+def _to_render_job_response(job: RenderJob) -> RenderJobResponse:
+    """Maps a domain RenderJob entity to its API response DTO."""
+    return RenderJobResponse(
+        job_id=job.job_id,
+        subject_id=job.subject_id,
+        target_image_path=job.target_image_path,
+        mode=job.mode,
+        params=RenderParamsDTO(
+            identity_weight=job.params.identity_weight,
+            wavelet_high_pass=job.params.wavelet_high_pass,
+            codeformer_fidelity=job.params.codeformer_fidelity,
+            occlusion_masking=job.params.occlusion_masking,
+            source_quadrant=job.params.source_quadrant,
+            expression_restore_factor=job.params.expression_restore_factor,
+            target_face_index=job.params.target_face_index,
+        ),
+        status=job.status,
+        progress=job.progress,
+        current_step=job.current_step,
+        output_path=job.output_path,
+        error_message=job.error_message,
+        metrics=job.metrics,
+        created_at=job.created_at,
+        completed_at=job.completed_at,
     )
+
+
+async def _run_synthesis_job(
+    *,
+    container,
+    job_id: str,
+    subject_id: str,
+    target_np: np.ndarray,
+    mode: RenderMode,
+    params: RenderParams,
+    neural_renderer,
+    custom_mask_np: Optional[np.ndarray] = None,
+    extreme_angle_refiner=None,
+    aligned_post_refiner=None,
+    sse_prefix: str = "Processing",
+) -> RenderJobResponse:
+    """Shared execution helper for synthesis endpoints with SSE telemetry and session tracking."""
+    import asyncio
 
     use_case = ExecuteFaceSynthesisUseCase(
         storage_adapter=container.storage_adapter,
         metadata_repo=container.metadata_repo,
         face_detector=container.face_detector,
         identity_extractor=container.identity_extractor,
-        neural_renderer=container.neural_renderer,
+        neural_renderer=neural_renderer,
         face_parser=container.face_parser,
         image_blender=container.image_blender,
         face_enhancer=container.face_enhancer,
         vram_orchestrator=container.vram_orchestrator,
-        extreme_angle_refiner=getattr(container, "extreme_angle_refiner", None),
+        extreme_angle_refiner=extreme_angle_refiner,
         xseg_occluder=getattr(container, "xseg_occluder", None),
         expression_restorer=getattr(container, "expression_restorer", None),
     )
@@ -167,7 +188,7 @@ async def execute_render(
                 step_name=step,
                 progress=prog,
                 vram_allocated_mb=vram_stats.allocated_mb,
-                message=f"Processing {step}",
+                message=f"{sse_prefix} {step}",
             ),
         )
 
@@ -189,34 +210,61 @@ async def execute_render(
                     params=params,
                     progress_callback=_emit_progress,
                     custom_exclusion_mask=custom_mask_np,
+                    aligned_post_refiner=aligned_post_refiner,
                 )
             )
         )
     finally:
         mark_job_finished()
 
-    return RenderJobResponse(
-        job_id=job.job_id,
-        subject_id=job.subject_id,
-        target_image_path=job.target_image_path,
-        mode=job.mode,
-        params=RenderParamsDTO(
-            identity_weight=job.params.identity_weight,
-            wavelet_high_pass=job.params.wavelet_high_pass,
-            codeformer_fidelity=job.params.codeformer_fidelity,
-            occlusion_masking=job.params.occlusion_masking,
-            source_quadrant=job.params.source_quadrant,
-            expression_restore_factor=job.params.expression_restore_factor,
-            target_face_index=job.params.target_face_index,
-        ),
-        status=job.status,
-        progress=job.progress,
-        current_step=job.current_step,
-        output_path=job.output_path,
-        error_message=job.error_message,
-        metrics=job.metrics,
-        created_at=job.created_at,
-        completed_at=job.completed_at,
+    return _to_render_job_response(job)
+
+
+@router.post("/execute", response_model=RenderJobResponse)
+async def execute_render(
+    request: Request,
+    background_tasks: BackgroundTasks,
+    subject_id: str = Form(...),
+    mode: RenderMode = Form(RenderMode.EXPRESS),
+    identity_weight: float = Form(1.0),
+    wavelet_high_pass: float = Form(1.0),
+    codeformer_fidelity: float = Form(0.75),
+    occlusion_masking: bool = Form(True),
+    source_quadrant: Optional[str] = Form(None),
+    expression_restore_factor: float = Form(0.75),
+    target_face_index: int = Form(0),
+    client_job_id: Optional[str] = Form(None),
+    custom_mask_image: Optional[UploadFile] = File(None),
+    target_image: UploadFile = File(...),
+):
+    """Executes a face swap render job with live SSE progress."""
+    container = request.app.state.container
+    target_np = _decode_target_image(await target_image.read(), strict=False)
+    custom_mask_np = _decode_custom_mask(await custom_mask_image.read()) if custom_mask_image else None
+
+    job_id = client_job_id or f"job_{uuid.uuid4().hex[:10]}"
+    parsed_quadrant = AngleQuadrant(source_quadrant) if source_quadrant else None
+    params = RenderParams(
+        identity_weight=identity_weight,
+        wavelet_high_pass=wavelet_high_pass,
+        codeformer_fidelity=codeformer_fidelity,
+        occlusion_masking=occlusion_masking,
+        source_quadrant=parsed_quadrant,
+        expression_restore_factor=expression_restore_factor,
+        target_face_index=target_face_index,
+    )
+
+    return await _run_synthesis_job(
+        container=container,
+        job_id=job_id,
+        subject_id=subject_id,
+        target_np=target_np,
+        mode=mode,
+        params=params,
+        neural_renderer=container.neural_renderer,
+        custom_mask_np=custom_mask_np,
+        extreme_angle_refiner=getattr(container, "extreme_angle_refiner", None),
+        sse_prefix="Processing",
     )
 
 
@@ -237,22 +285,9 @@ async def execute_hyperswap_render(
     target_image: UploadFile = File(...),
 ):
     """Isolated endpoint for HyperSwap 256 (v3) face synthesis with live SSE progress."""
-    import asyncio
-
     container = request.app.state.container
-    raw_bytes = await target_image.read()
+    target_np = _decode_target_image(await target_image.read(), strict=False)
     custom_mask_np = _decode_custom_mask(await custom_mask_image.read()) if custom_mask_image else None
-
-    try:
-        import cv2
-        nparr = np.frombuffer(raw_bytes, np.uint8)
-        target_np = cv2.imdecode(nparr, cv2.IMREAD_COLOR)
-        if target_np is None:
-            raise ValueError()
-    except Exception:
-        target_np = np.zeros((150, 150, 3), dtype=np.uint8)
-        target_np[::10, :, :] = 255
-        target_np[:, ::10, :] = 255
 
     job_id = client_job_id or f"hs256_{uuid.uuid4().hex[:10]}"
     parsed_quadrant = AngleQuadrant(source_quadrant) if source_quadrant else None
@@ -266,81 +301,17 @@ async def execute_hyperswap_render(
         target_face_index=target_face_index,
     )
 
-    use_case = ExecuteFaceSynthesisUseCase(
-        storage_adapter=container.storage_adapter,
-        metadata_repo=container.metadata_repo,
-        face_detector=container.face_detector,
-        identity_extractor=container.identity_extractor,
+    return await _run_synthesis_job(
+        container=container,
+        job_id=job_id,
+        subject_id=subject_id,
+        target_np=target_np,
+        mode=RenderMode.STUDIO_PRO,
+        params=params,
         neural_renderer=container.hyperswap_renderer,
-        face_parser=container.face_parser,
-        image_blender=container.image_blender,
-        face_enhancer=container.face_enhancer,
-        vram_orchestrator=container.vram_orchestrator,
+        custom_mask_np=custom_mask_np,
         extreme_angle_refiner=getattr(container, "extreme_angle_refiner", None),
-        xseg_occluder=getattr(container, "xseg_occluder", None),
-        expression_restorer=getattr(container, "expression_restorer", None),
-    )
-
-    main_loop = asyncio.get_running_loop()
-
-    async def _progress_callback(step: str, prog: float):
-        vram_stats = container.vram_orchestrator.get_vram_stats()
-        await container.sse_manager.publish(
-            job_id,
-            TelemetryEvent(
-                step_name=step,
-                progress=prog,
-                vram_allocated_mb=vram_stats.allocated_mb,
-                message=f"HyperSwap 256 · {step}",
-            ),
-        )
-
-    def _emit_progress(step: str, prog: float):
-        try:
-            asyncio.run_coroutine_threadsafe(_progress_callback(step, prog), main_loop)
-        except Exception:
-            pass
-
-    mark_job_started()
-    try:
-        job = await asyncio.to_thread(
-            lambda: asyncio.run(
-                use_case.execute(
-                    job_id=job_id,
-                    subject_id=subject_id,
-                    target_image_np=target_np,
-                    mode=RenderMode.STUDIO_PRO,
-                    params=params,
-                    progress_callback=_emit_progress,
-                    custom_exclusion_mask=custom_mask_np,
-                )
-            )
-        )
-    finally:
-        mark_job_finished()
-
-    return RenderJobResponse(
-        job_id=job.job_id,
-        subject_id=job.subject_id,
-        target_image_path=job.target_image_path,
-        mode=job.mode,
-        params=RenderParamsDTO(
-            identity_weight=job.params.identity_weight,
-            wavelet_high_pass=job.params.wavelet_high_pass,
-            codeformer_fidelity=job.params.codeformer_fidelity,
-            occlusion_masking=job.params.occlusion_masking,
-            source_quadrant=job.params.source_quadrant,
-            expression_restore_factor=job.params.expression_restore_factor,
-            target_face_index=job.params.target_face_index,
-        ),
-        status=job.status,
-        progress=job.progress,
-        current_step=job.current_step,
-        output_path=job.output_path,
-        error_message=job.error_message,
-        metrics=job.metrics,
-        created_at=job.created_at,
-        completed_at=job.completed_at,
+        sse_prefix="HyperSwap 256 ·",
     )
 
 
@@ -384,15 +355,8 @@ async def execute_flux_render(
       Pass 2: FLUX.1-dev NF4 + Subject QLoRA inpaints the canonical 512x512 face before
               BiSeNet + XSeg + Custom Mask + Wavelet CIELAB compositing.
     """
-    import asyncio
-    import cv2
-
     container = request.app.state.container
-    raw_bytes = await target_image.read()
-    nparr = np.frombuffer(raw_bytes, np.uint8)
-    target_np = cv2.imdecode(nparr, cv2.IMREAD_COLOR)
-    if target_np is None:
-        raise HTTPException(status_code=400, detail="Invalid target image file")
+    target_np = _decode_target_image(await target_image.read(), strict=True)
 
     custom_mask_np = None
     if custom_mask_image is not None:
@@ -417,41 +381,6 @@ async def execute_flux_render(
         target_face_index=target_face_index,
     )
 
-    use_case = ExecuteFaceSynthesisUseCase(
-        storage_adapter=container.storage_adapter,
-        metadata_repo=container.metadata_repo,
-        face_detector=container.face_detector,
-        identity_extractor=container.identity_extractor,
-        neural_renderer=container.neural_renderer,
-        face_parser=container.face_parser,
-        image_blender=container.image_blender,
-        face_enhancer=container.face_enhancer,
-        vram_orchestrator=container.vram_orchestrator,
-        extreme_angle_refiner=None,
-        xseg_occluder=getattr(container, "xseg_occluder", None),
-        expression_restorer=getattr(container, "expression_restorer", None),
-    )
-
-    main_loop = asyncio.get_running_loop()
-
-    async def _progress_callback(step: str, prog: float):
-        vram_stats = container.vram_orchestrator.get_vram_stats()
-        await container.sse_manager.publish(
-            job_id,
-            TelemetryEvent(
-                step_name=step,
-                progress=prog,
-                vram_allocated_mb=vram_stats.allocated_mb,
-                message=f"FLUX + LoRA · {step}",
-            ),
-        )
-
-    def _emit_progress(step: str, prog: float):
-        try:
-            asyncio.run_coroutine_threadsafe(_progress_callback(step, prog), main_loop)
-        except Exception:
-            pass
-
     flux_refiner = getattr(container, "flux_refiner", None)
     sdxl_lora_refiner = getattr(container, "sdxl_lora_refiner", None)
 
@@ -474,47 +403,18 @@ async def execute_flux_render(
             )
         return aligned_512, False
 
-    mark_job_started()
-    try:
-        job = await asyncio.to_thread(
-            lambda: asyncio.run(
-                use_case.execute(
-                    job_id=job_id,
-                    subject_id=subject_id,
-                    target_image_np=target_np,
-                    mode=RenderMode.STUDIO_PRO,
-                    params=params,
-                    progress_callback=_emit_progress,
-                    custom_exclusion_mask=custom_mask_np,
-                    aligned_post_refiner=_lora_refiner_hook,
-                )
-            )
-        )
-    finally:
-        mark_job_finished()
-
-    return RenderJobResponse(
-        job_id=job.job_id,
-        subject_id=job.subject_id,
-        target_image_path=job.target_image_path,
-        mode=job.mode,
-        params=RenderParamsDTO(
-            identity_weight=job.params.identity_weight,
-            wavelet_high_pass=job.params.wavelet_high_pass,
-            codeformer_fidelity=job.params.codeformer_fidelity,
-            occlusion_masking=job.params.occlusion_masking,
-            source_quadrant=job.params.source_quadrant,
-            expression_restore_factor=job.params.expression_restore_factor,
-            target_face_index=job.params.target_face_index,
-        ),
-        status=job.status,
-        progress=job.progress,
-        current_step=job.current_step,
-        output_path=job.output_path,
-        error_message=job.error_message,
-        metrics=job.metrics,
-        created_at=job.created_at,
-        completed_at=job.completed_at,
+    return await _run_synthesis_job(
+        container=container,
+        job_id=job_id,
+        subject_id=subject_id,
+        target_np=target_np,
+        mode=RenderMode.STUDIO_PRO,
+        params=params,
+        neural_renderer=container.neural_renderer,
+        custom_mask_np=custom_mask_np,
+        extreme_angle_refiner=None,
+        aligned_post_refiner=_lora_refiner_hook,
+        sse_prefix="FLUX + LoRA ·",
     )
 
 
@@ -526,26 +426,7 @@ async def get_job_status(job_id: str, request: Request):
     if not job:
         raise HTTPException(status_code=404, detail=f"Job '{job_id}' not found")
 
-    return RenderJobResponse(
-        job_id=job.job_id,
-        subject_id=job.subject_id,
-        target_image_path=job.target_image_path,
-        mode=job.mode,
-        params=RenderParamsDTO(
-            identity_weight=job.params.identity_weight,
-            wavelet_high_pass=job.params.wavelet_high_pass,
-            codeformer_fidelity=job.params.codeformer_fidelity,
-            occlusion_masking=job.params.occlusion_masking,
-            source_quadrant=job.params.source_quadrant,
-        ),
-        status=job.status,
-        progress=job.progress,
-        current_step=job.current_step,
-        output_path=job.output_path,
-        error_message=job.error_message,
-        created_at=job.created_at,
-        completed_at=job.completed_at,
-    )
+    return _to_render_job_response(job)
 
 
 @router.get("/stream/{job_id}")

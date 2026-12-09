@@ -1,8 +1,9 @@
 "use client";
 
 import { useEffect } from "react";
+import { API_BASE_URL } from "@/services/api";
 
-const API_BASE = "http://127.0.0.1:8000/api/v1/system";
+const API_BASE = `${API_BASE_URL}/system`;
 
 /**
  * Keeps the silent background launcher informed while at least one EXON-FACE tab is open.

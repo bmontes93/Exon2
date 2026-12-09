@@ -16,6 +16,12 @@ from src.domain.exceptions import (
     SecurityViolationException,
     VRAMExceededException,
 )
+from src.infrastructure.config import (
+    get_datasets_dir,
+    get_db_path,
+    get_models_dir,
+    get_outputs_dir,
+)
 from src.infrastructure.memory.vram_orchestrator import VRAMOrchestrator
 from src.infrastructure.storage.local_storage_adapter import LocalStorageAdapter
 from src.infrastructure.storage.sqlite_metadata_repo import SQLiteMetadataRepo
@@ -59,12 +65,17 @@ class ServiceContainer:
 
 
 def create_app(
-    models_dir: str = "D:/EXON2/models",
-    datasets_dir: str = "datasets",
-    outputs_dir: str = "outputs",
-    db_path: str = "exon_metadata.db",
+    models_dir: Optional[str] = None,
+    datasets_dir: Optional[str] = None,
+    outputs_dir: Optional[str] = None,
+    db_path: Optional[str] = None,
 ) -> FastAPI:
     """Factory creating configured FastAPI instance with Clean Architecture dependency container."""
+    models_dir = models_dir or str(get_models_dir())
+    datasets_dir = datasets_dir or str(get_datasets_dir())
+    outputs_dir = outputs_dir or str(get_outputs_dir())
+    db_path = db_path or str(get_db_path())
+
     app = FastAPI(
         title="EXON-FACE Core API",
         version="1.0.0",

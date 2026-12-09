@@ -151,7 +151,7 @@ class ExecuteFaceSynthesisUseCase:
                     )
 
             # 6. Step 4: Canonical 5-Point Umeyama Alignment & GPEN-512 Super-Resolution
-            _report_progress("FACE_RESTORATION", 0.72)
+            _report_progress("CANONICAL_ALIGNMENT", 0.58)
             async with self.vram.acquire_slot("FACE_RESTORATION", estimated_mb=2100):
                 import cv2
                 import math
@@ -196,6 +196,7 @@ class ExecuteFaceSynthesisUseCase:
                         aligned_swapped = restored_expr
                         expression_restored = True
 
+                _report_progress("FACE_RESTORATION", 0.74)
                 source_face_px = max(
                     int(target_crop.bbox[2] - target_crop.bbox[0]),
                     int(target_crop.bbox[3] - target_crop.bbox[1]),
@@ -213,7 +214,7 @@ class ExecuteFaceSynthesisUseCase:
 
                 flux_lora_used = False
                 if aligned_post_refiner is not None:
-                    _report_progress("FLUX_LORA_REFINEMENT", 0.78)
+                    _report_progress("FLUX_LORA_REFINEMENT", 0.80)
                     refined_512, flux_lora_used = aligned_post_refiner(enhanced_aligned)
                     if refined_512 is not None and refined_512.shape == enhanced_aligned.shape:
                         enhanced_aligned = refined_512
@@ -391,7 +392,8 @@ class ExecuteFaceSynthesisUseCase:
                 from PIL import Image
                 import io
                 buf = io.BytesIO()
-                Image.fromarray(final_composite).save(buf, format="PNG")
+                rgb_composite = final_composite[:, :, ::-1] if final_composite.ndim == 3 else final_composite
+                Image.fromarray(rgb_composite).save(buf, format="PNG")
                 png_bytes = buf.getvalue()
 
             output_path = self.storage_adapter.save_output_image(output_filename, png_bytes)

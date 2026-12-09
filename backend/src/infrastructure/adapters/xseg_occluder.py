@@ -11,7 +11,7 @@ class XSegOccluderAdapter:
     0.0 = occluded region (hair strands crossing face, hands, glasses, microphones, etc.).
     """
 
-    def __init__(self, model_cache_dir: Optional[str] = "D:/EXON2/models"):
+    def __init__(self, model_cache_dir: Optional[str] = None):
         self.model_cache_dir = Path(model_cache_dir) if model_cache_dir else None
         self._session = None
         self._input_name = None
